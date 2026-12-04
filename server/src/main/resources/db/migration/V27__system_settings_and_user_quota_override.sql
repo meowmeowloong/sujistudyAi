@@ -1,0 +1,21 @@
+CREATE TABLE system_settings (
+    id TINYINT PRIMARY KEY,
+    initialized TINYINT(1) NOT NULL DEFAULT 0,
+    deploy_mode VARCHAR(16) NOT NULL DEFAULT 'local',
+    registration_mode VARCHAR(16) NOT NULL DEFAULT 'open',
+    allowed_email_domains VARCHAR(512) NOT NULL DEFAULT 'jlu.edu.cn',
+    default_daily_quota INT NOT NULL DEFAULT 20,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) DEFAULT CHARACTER SET utf8mb4;
+
+CREATE TABLE system_model_config (
+    capability VARCHAR(16) PRIMARY KEY,
+    base_url VARCHAR(255) NOT NULL,
+    model VARCHAR(128) NOT NULL,
+    api_key_cipher VARCHAR(1024) NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) DEFAULT CHARACTER SET utf8mb4;
+
+ALTER TABLE `user`
+    ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' AFTER role,
+    ADD COLUMN daily_quota_override INT NULL AFTER status;

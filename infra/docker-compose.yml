@@ -1,0 +1,55 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: sujistudy-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${SUJISTUDY_REDIS_PASSWORD:?请在 infra/.env 配置 SUJISTUDY_REDIS_PASSWORD}"]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: sujistudy-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${SUJISTUDY_RABBITMQ_USERNAME:-sujistudy}
+      RABBITMQ_DEFAULT_PASS: ${SUJISTUDY_RABBITMQ_PASSWORD:?请在 infra/.env 配置 SUJISTUDY_RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq/20-disk.conf:/etc/rabbitmq/conf.d/20-disk.conf:ro
+
+  minio:
+    image: bitnamilegacy/minio:latest
+    container_name: sujistudy-minio
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${SUJISTUDY_MINIO_ACCESS_KEY:-sujistudy}
+      MINIO_ROOT_PASSWORD: ${SUJISTUDY_MINIO_SECRET_KEY:?请在 infra/.env 配置 SUJISTUDY_MINIO_SECRET_KEY}
+      MINIO_DEFAULT_BUCKETS: ${SUJISTUDY_MINIO_BUCKET:-sujistudy}
+    volumes:
+      - minio-data:/bitnami/minio/data
+    command: ["minio", "server", "/bitnami/minio/data", "--address", ":9000", "--console-address", ":9001"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: sujistudy-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    mem_limit: 256m
+
+volumes:
+  redis-data:
+  rabbitmq-data:
+  minio-data:
+  qdrant-data:

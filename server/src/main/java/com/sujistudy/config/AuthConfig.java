@@ -1,0 +1,22 @@
+package com.sujistudy.config;
+
+import com.sujistudy.auth.AuthConfigService;
+import com.sujistudy.auth.AuthFilter;
+import com.sujistudy.auth.TokenService;
+import com.sujistudy.mapper.UserMapper;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+
+@Configuration
+public class AuthConfig {
+
+    @Bean
+    public FilterRegistrationBean<AuthFilter> authFilter(TokenService tokens, AuthConfigService config, UserMapper users) {
+        var registration = new FilterRegistrationBean<>(new AuthFilter(tokens, config, users));
+        registration.addUrlPatterns("/api/*");
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
+        return registration;
+    }
+}

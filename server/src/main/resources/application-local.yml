@@ -1,0 +1,8 @@
+spring:
+  datasource:
+    url: ${SUJISTUDY_DB_URL}
+    username: ${SUJISTUDY_DB_USER}
+    password: ${SUJISTUDY_DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  flyway:
+    enabled: true

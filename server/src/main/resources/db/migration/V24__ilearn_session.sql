@@ -1,0 +1,8 @@
+CREATE TABLE ilearn_session (
+    user_id BIGINT PRIMARY KEY,
+    student_name VARCHAR(128) NULL,
+    student_no VARCHAR(64) NULL,
+    school_name VARCHAR(128) NULL,
+    cookies_cipher MEDIUMTEXT NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) DEFAULT CHARACTER SET utf8mb4;

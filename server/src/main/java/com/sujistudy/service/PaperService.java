@@ -1,0 +1,388 @@
+package com.sujistudy.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.entity.HarnessRun;
+import com.sujistudy.entity.MockPaper;
+import com.sujistudy.entity.MockQuestion;
+import com.sujistudy.entity.Pack;
+import com.sujistudy.entity.PackEvidence;
+import com.sujistudy.entity.PackPoint;
+import com.sujistudy.entity.Question;
+import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.mapper.HarnessRunMapper;
+import com.sujistudy.mapper.MockPaperMapper;
+import com.sujistudy.mapper.MockQuestionMapper;
+import com.sujistudy.mapper.PackEvidenceMapper;
+import com.sujistudy.mapper.PackMapper;
+import com.sujistudy.mapper.PackPointMapper;
+import com.sujistudy.mapper.QuestionMapper;
+import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+@Service
+public class PaperService {
+
+    private static final String ANSWER = "ANSWER";
+    private static final String BLANK = "BLANK";
+
+    private final PackMapper packMapper;
+    private final PackPointMapper packPointMapper;
+    private final PackEvidenceMapper packEvidenceMapper;
+    private final HarnessRunMapper harnessRunMapper;
+    private final QuestionMapper questionMapper;
+    private final MockPaperMapper mockPaperMapper;
+    private final MockQuestionMapper mockQuestionMapper;
+    private final LlmSupport llmSupport;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public PaperService(PackMapper packMapper, PackPointMapper packPointMapper, PackEvidenceMapper packEvidenceMapper,
+                        HarnessRunMapper harnessRunMapper, QuestionMapper questionMapper,
+                        MockPaperMapper mockPaperMapper, MockQuestionMapper mockQuestionMapper,
+                        LlmSupport llmSupport) {
+        this.packMapper = packMapper;
+        this.packPointMapper = packPointMapper;
+        this.packEvidenceMapper = packEvidenceMapper;
+        this.harnessRunMapper = harnessRunMapper;
+        this.questionMapper = questionMapper;
+        this.mockPaperMapper = mockPaperMapper;
+        this.mockQuestionMapper = mockQuestionMapper;
+        this.llmSupport = llmSupport;
+    }
+
+    @Transactional
+    public PaperPair generate(String runId, String description) {
+        Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery().eq(Pack::getRunId, runId));
+        if (pack == null) {
+            throw new IllegalArgumentException("尚未生成复习笔记");
+        }
+        List<PackPoint> points = packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
+                .eq(PackPoint::getPackId, pack.getId())
+                .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
+        Map<String, Integer> frequencies = questionTypeFrequencies(runId);
+        String storedDescription = blankToNull(description == null ? null : description.strip());
+        if (storedDescription != null) {
+            points = selectPoints(points, description);
+        }
+        String scope = storedDescription == null ? "使用默认模板，覆盖所列考点。"
+                : "按以下描述限定出题范围与难度：\n" + storedDescription
+                + "\n只从与该描述相关的考点中出题，不相关的考点不要出。题量可以少于 10 题，"
+                + "不得为了凑满题量引入范围外考点。";
+        Map<Long, PackEvidence> firstEvidence = firstEvidenceByPoint(points);
+        Map<String, Map<String, String>> sourcesByPointName = new LinkedHashMap<>();
+        StringBuilder pointText = new StringBuilder();
+        for (PackPoint point : points) {
+            String pointName = point.getPointName();
+            sourcesByPointName.putIfAbsent(pointName.strip(), questionSource(pointName, firstEvidence.get(point.getId())));
+            pointText.append("- ").append(pointName).append('\n');
+        }
+        String prompt = """
+                请根据复习包生成模拟题，目标为 10 道，题量服从出题范围，禁止编造材料外的考点。
+                参考题库题型频次安排题型。答案和解题步骤按教材符号与步骤组织。
+                答案和步骤仅放入 answer 和 steps 字段，留白版不得出现答案或步骤。
+                %s
+                题库题型频次：%s
+                考点：
+                %s
+                仅返回 JSON 对象 {"questions":[...]}。
+                每题包含 type、pointName、stem、options、answer、steps。
+                pointName 必须与上面给定的一个考点名逐字一致。
+                options 为字符串数组，无选项时填 null。
+                """.formatted(scope, writeJson(frequencies), pointText);
+        List<QuestionView> questions = parseQuestions(llmSupport.completeJson(prompt).path("questions"), sourcesByPointName);
+        // 同一运行的两份卷连续写入，避免并发生成时交错。
+        HarnessRun run = harnessRunMapper.selectOne(Wrappers.<HarnessRun>lambdaQuery()
+                .select(HarnessRun::getId)
+                .eq(HarnessRun::getRunId, runId)
+                .last("FOR UPDATE"));
+        if (run == null) {
+            throw new MaterialNotFoundException("运行不存在");
+        }
+        PaperView answer = insertPaper(runId, storedDescription, ANSWER, questions);
+        PaperView blank = insertPaper(runId, storedDescription, BLANK, withoutAnswers(questions));
+        return new PaperPair(answer, blank);
+    }
+
+    private List<PackPoint> selectPoints(List<PackPoint> points, String description) {
+        String selectionPrompt = """
+                请从以下复习包考点中筛选模拟卷考点。
+                用户描述：
+                %s
+                全部考点名：
+                %s
+                只返回与描述直接相关的考点，宁少勿多。
+                考点名必须与列表中的名称逐字一致。仅返回 JSON 对象 {"points":["考点名",...]}。
+                """.formatted(description, writeJson(points.stream().map(PackPoint::getPointName).toList()));
+        JsonNode selection;
+        try {
+            selection = llmSupport.completeJson(selectionPrompt).path("points");
+        } catch (RuntimeException exception) {
+            return points;
+        }
+        if (!selection.isArray()) {
+            return points;
+        }
+        Set<String> selectedNames = new HashSet<>();
+        for (JsonNode entry : selection) {
+            if (entry.isTextual()) {
+                selectedNames.add(entry.textValue().strip());
+            }
+        }
+        List<PackPoint> selected = points.stream()
+                .filter(point -> selectedNames.contains(point.getPointName().strip()))
+                .toList();
+        return selected.isEmpty() ? points : selected;
+    }
+
+    private Map<String, Integer> questionTypeFrequencies(String runId) {
+        HarnessRun run = harnessRunMapper.selectOne(Wrappers.<HarnessRun>lambdaQuery()
+                .eq(HarnessRun::getRunId, runId));
+        Map<String, Integer> frequencies = new LinkedHashMap<>();
+        if (run == null || run.getMaterialIds() == null) {
+            return frequencies;
+        }
+        List<Long> materialIds = Arrays.stream(run.getMaterialIds().split(","))
+                .map(String::strip)
+                .filter(id -> !id.isEmpty())
+                .map(Long::valueOf)
+                .toList();
+        if (!materialIds.isEmpty()) {
+            for (Question question : questionMapper.selectList(Wrappers.<Question>lambdaQuery()
+                    .in(Question::getMaterialId, materialIds))) {
+                String type = question.getQuestionType();
+                frequencies.merge(type == null || type.isBlank() ? "未分类" : type.strip(), 1, Integer::sum);
+            }
+        }
+        return frequencies;
+    }
+
+    private Map<Long, PackEvidence> firstEvidenceByPoint(List<PackPoint> points) {
+        Map<Long, PackEvidence> evidenceByPoint = new LinkedHashMap<>();
+        if (!points.isEmpty()) {
+            List<Long> pointIds = points.stream().map(PackPoint::getId).toList();
+            for (PackEvidence evidence : packEvidenceMapper.selectList(Wrappers.<PackEvidence>lambdaQuery()
+                    .in(PackEvidence::getPointId, pointIds)
+                    .orderByAsc(PackEvidence::getId))) {
+                evidenceByPoint.putIfAbsent(evidence.getPointId(), evidence);
+            }
+        }
+        return evidenceByPoint;
+    }
+
+    private Map<String, String> questionSource(String pointName, PackEvidence evidence) {
+        Map<String, String> source = new LinkedHashMap<>();
+        source.put("pointName", pointName);
+        if (evidence != null) {
+            String locatorJson = evidence.getLocatorJson();
+            if (locatorJson != null) {
+                try {
+                    JsonNode locator = objectMapper.reader()
+                            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(locatorJson);
+                    if (locator.isObject()) {
+                        locator.fields().forEachRemaining(field -> source.putIfAbsent(field.getKey(), stringValue(field.getValue())));
+                    }
+                } catch (JsonProcessingException ignored) {
+                    // Keep the known point and evidence type when the locator is malformed.
+                }
+            }
+            source.put("evType", evidence.getEvType());
+        }
+        return source;
+    }
+
+    private List<QuestionView> parseQuestions(JsonNode entries, Map<String, Map<String, String>> sourcesByPointName) {
+        List<QuestionView> questions = new ArrayList<>();
+        if (!entries.isArray()) {
+            return questions;
+        }
+        for (JsonNode entry : entries) {
+            String pointName = entry.path("pointName").textValue();
+            Map<String, String> source = pointName == null ? null : sourcesByPointName.get(pointName.strip());
+            String stem = entry.path("stem").asText("").trim();
+            if (source == null || stem.isBlank() || stem.length() < 6) {
+                continue;
+            }
+            String type = entry.path("type").asText("").strip();
+            List<String> options = new ArrayList<>();
+            JsonNode optionEntries = entry.path("options");
+            if (optionEntries.isArray()) {
+                optionEntries.forEach(option -> options.add(option.isNull() ? null : blankToNull(stringValue(option))));
+            }
+            questions.add(new QuestionView(questions.size() + 1, type.isEmpty() ? "简答" : type, stem,
+                    options.isEmpty() ? null : options, blankToNull(entry.path("answer").asText(null)),
+                    blankToNull(entry.path("steps").asText(null)), source));
+        }
+        return questions;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static String stringValue(JsonNode value) {
+        return value.isTextual() ? value.textValue() : value.toString();
+    }
+
+    private PaperView insertPaper(String runId, String description, String variant, List<QuestionView> questions) {
+        MockPaper paper = new MockPaper();
+        paper.setRunId(runId);
+        paper.setDescription(description);
+        paper.setVariant(variant);
+        mockPaperMapper.insert(paper);
+        for (QuestionView question : questions) {
+            MockQuestion row = new MockQuestion();
+            row.setPaperId(paper.getId());
+            row.setQuestionNo(question.questionNo());
+            row.setQuestionType(question.questionType());
+            row.setStem(question.stem());
+            row.setOptionsJson(writeJson(question.options()));
+            row.setAnswer(question.answer());
+            row.setSteps(question.steps());
+            row.setSourceJson(writeJson(question.source()));
+            mockQuestionMapper.insert(row);
+        }
+        return new PaperView(paper.getId(), description, variant, questions);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PaperPair latest(String runId) {
+        MockPaper answer = latestPaper(runId, ANSWER);
+        MockPaper blank = latestPaper(runId, BLANK);
+        if (answer == null || blank == null) {
+            throw new IllegalArgumentException("尚未生成模拟卷");
+        }
+        return new PaperPair(toView(answer), toView(blank));
+    }
+
+    PaperView answerForBlank(String runId, Long paperId) {
+        if (paperId == null || paperId <= 0) {
+            throw new IllegalArgumentException("请提供有效的模拟卷编号");
+        }
+        MockPaper blank = mockPaperMapper.selectById(paperId);
+        if (blank == null || !runId.equals(blank.getRunId())) {
+            throw new MaterialNotFoundException("模拟卷不存在");
+        }
+        if (!BLANK.equals(blank.getVariant())) {
+            throw new IllegalArgumentException("仅支持提交留白卷");
+        }
+
+        List<QuestionView> blankQuestions = toView(blank).questions();
+        List<MockPaper> earlierPapers = mockPaperMapper.selectList(Wrappers.<MockPaper>lambdaQuery()
+                .select(MockPaper::getId, MockPaper::getDescription, MockPaper::getVariant)
+                .eq(MockPaper::getRunId, runId)
+                .in(MockPaper::getVariant, ANSWER, BLANK)
+                .lt(MockPaper::getId, paperId)
+                .orderByAsc(MockPaper::getId));
+        // 每次生成先写答案卷，后写留白卷。数量重新持平时，此前的卷已全部配对。
+        List<MockPaper> openGroup = new ArrayList<>();
+        int openPairs = 0;
+        for (MockPaper earlier : earlierPapers) {
+            if (!Objects.equals(earlier.getDescription(), blank.getDescription())) {
+                continue;
+            }
+            openPairs += ANSWER.equals(earlier.getVariant()) ? 1 : -1;
+            if (openPairs <= 0) {
+                openGroup.clear();
+                openPairs = 0;
+            } else {
+                openGroup.add(earlier);
+            }
+        }
+
+        // 同一批并发生成的旧卷中，每套公开题目独立配对。
+        List<PaperView> matches = new ArrayList<>();
+        int openMatches = 0;
+        for (MockPaper earlier : openGroup) {
+            PaperView paper = toView(earlier);
+            if (!withoutAnswers(paper.questions()).equals(blankQuestions)) {
+                continue;
+            }
+            if (ANSWER.equals(paper.variant())) {
+                matches.add(paper);
+                openMatches++;
+            } else if (openMatches > 0 && --openMatches == 0) {
+                matches.clear();
+            }
+        }
+        if (matches.isEmpty()) {
+            throw new IllegalStateException("未找到匹配的答案卷");
+        }
+        PaperView matched = matches.get(matches.size() - 1);
+        if (matches.stream().anyMatch(answer -> !matched.questions().equals(answer.questions()))) {
+            throw new IllegalStateException("无法确定对应的答案卷");
+        }
+        return matched;
+    }
+
+    private static List<QuestionView> withoutAnswers(List<QuestionView> questions) {
+        return questions.stream()
+                .map(question -> new QuestionView(question.questionNo(), question.questionType(),
+                        question.stem(), question.options(), null, null, question.source()))
+                .toList();
+    }
+
+    private MockPaper latestPaper(String runId, String variant) {
+        return mockPaperMapper.selectOne(Wrappers.<MockPaper>lambdaQuery()
+                .eq(MockPaper::getRunId, runId)
+                .eq(MockPaper::getVariant, variant)
+                .orderByDesc(MockPaper::getId)
+                .last("LIMIT 1"));
+    }
+
+    private PaperView toView(MockPaper paper) {
+        List<QuestionView> questions = mockQuestionMapper.selectList(Wrappers.<MockQuestion>lambdaQuery()
+                        .eq(MockQuestion::getPaperId, paper.getId())
+                        .orderByAsc(MockQuestion::getQuestionNo))
+                .stream()
+                .map(row -> new QuestionView(row.getQuestionNo(), row.getQuestionType(), row.getStem(),
+                        readJson(row.getOptionsJson(), new TypeReference<List<String>>() {}),
+                        row.getAnswer(), row.getSteps(),
+                        readJson(row.getSourceJson(), new TypeReference<Map<String, String>>() {})))
+                .toList();
+        return new PaperView(paper.getId(), paper.getDescription(), paper.getVariant(), questions);
+    }
+
+    private String writeJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private <T> T readJson(String json, TypeReference<T> type) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, type);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    public record PaperPair(PaperView answer, PaperView blank) {}
+
+    public record PaperView(Long id, String description, String variant, List<QuestionView> questions) {}
+
+    public record QuestionView(Integer questionNo, String questionType, String stem, List<String> options,
+                               String answer, String steps, Map<String, String> source) {}
+}

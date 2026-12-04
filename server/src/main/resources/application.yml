@@ -1,0 +1,38 @@
+spring:
+  config:
+    import:
+      - optional:file:./server/.env[.properties]
+      - optional:file:./.env[.properties]
+  profiles:
+    active: local
+  data:
+    redis:
+      host: ${SUJISTUDY_REDIS_HOST:localhost}
+      port: ${SUJISTUDY_REDIS_PORT:6379}
+      password: ${SUJISTUDY_REDIS_PASSWORD:}
+      connect-timeout: 2s
+      timeout: 2s
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 60MB
+      resolve-lazily: true
+  rabbitmq:
+    host: ${SUJISTUDY_RABBITMQ_HOST:localhost}
+    port: ${SUJISTUDY_RABBITMQ_PORT:5672}
+    username: ${SUJISTUDY_RABBITMQ_USERNAME:sujistudy}
+    password: ${SUJISTUDY_RABBITMQ_PASSWORD:}
+    listener:
+      simple:
+        concurrency: ${SUJISTUDY_RABBITMQ_CONCURRENCY:1}
+        max-concurrency: ${SUJISTUDY_RABBITMQ_MAX_CONCURRENCY:1}
+        prefetch: ${SUJISTUDY_RABBITMQ_PREFETCH:1}
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 500ms
+
+server:
+  port: 8080
+  forward-headers-strategy: ${SUJISTUDY_FORWARD_HEADERS_STRATEGY:native}

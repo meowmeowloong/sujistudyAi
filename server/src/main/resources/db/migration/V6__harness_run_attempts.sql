@@ -1,0 +1,2 @@
+ALTER TABLE harness_run ADD COLUMN attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE harness_run ADD COLUMN force_fail_role VARCHAR(32) NULL;

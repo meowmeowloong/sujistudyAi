@@ -1,0 +1,96 @@
+package com.sujistudy.rag;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sujistudy.auth.UserContext;
+import com.sujistudy.entity.Material;
+import com.sujistudy.entity.MaterialBlock;
+import com.sujistudy.entity.VideoSegment;
+import com.sujistudy.mapper.MaterialBlockMapper;
+import com.sujistudy.mapper.MaterialMapper;
+import com.sujistudy.mapper.VideoSegmentMapper;
+import com.sujistudy.model.MaterialType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+
+@Service
+public class MaterialIndexService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MaterialIndexService.class);
+
+    private final MaterialMapper materials;
+    private final MaterialBlockMapper blocks;
+    private final VideoSegmentMapper segments;
+    private final ChunkingService chunking;
+    private final EmbeddingClient embedding;
+    private final QdrantClient qdrant;
+
+    public MaterialIndexService(MaterialMapper materials, MaterialBlockMapper blocks, VideoSegmentMapper segments,
+                                ChunkingService chunking, EmbeddingClient embedding, QdrantClient qdrant) {
+        this.materials = materials;
+        this.blocks = blocks;
+        this.segments = segments;
+        this.chunking = chunking;
+        this.embedding = embedding;
+        this.qdrant = qdrant;
+    }
+
+    // 预处理与管理员回填共用此服务，串行重建以防删除与写入交错。
+    public synchronized int indexMaterial(long materialId) {
+        Long previousUserId = UserContext.current();
+        boolean previousOwnKeyRequired = UserContext.requiresOwnKey();
+        try {
+            Material material = materials.selectById(materialId);
+            if (material != null && previousUserId == null && material.getUserId() != null) {
+                UserContext.set(material.getUserId());
+            }
+            MaterialType type = material == null ? null : material.getMaterialType();
+            List<Chunk> chunks;
+            if (type == MaterialType.VIDEO) {
+                chunks = chunking.chunkSegments(segments.selectList(Wrappers.<VideoSegment>lambdaQuery()
+                        .eq(VideoSegment::getMaterialId, materialId)
+                        .orderByAsc(VideoSegment::getStartMs)));
+            } else if (type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE) {
+                // 图片块保存预览元数据或资源路径，过滤后仅索引文档文本。
+                chunks = chunking.chunkBlocks(blocks.selectList(Wrappers.<MaterialBlock>lambdaQuery()
+                        .eq(MaterialBlock::getMaterialId, materialId)
+                        .ne(MaterialBlock::getBlockType, "IMAGE")
+                        .orderByAsc(MaterialBlock::getBlockIndex)));
+            } else {
+                return 0;
+            }
+
+            qdrant.ensureCollection();
+            qdrant.deleteByMaterial(materialId);
+            if (chunks.isEmpty()) {
+                return 0;
+            }
+            List<float[]> vectors = embedding.embed(chunks.stream().map(Chunk::text).toList());
+            writeChunks(materialId, chunks, vectors);
+            return chunks.size();
+        } catch (RuntimeException exception) {
+            LOGGER.warn("材料 {} 向量索引失败，待重建", materialId, exception);
+            return 0;
+        } finally {
+            UserContext.set(previousUserId, previousOwnKeyRequired);
+        }
+    }
+
+    private void writeChunks(long materialId, List<Chunk> chunks, List<float[]> vectors) {
+        try {
+            qdrant.upsert(chunks, vectors);
+        } catch (RuntimeException writeFailure) {
+            // 批次写入可能已部分成功，尽力清理本次写入留下的点。
+            try {
+                qdrant.deleteByMaterial(materialId);
+            } catch (RuntimeException cleanupFailure) {
+                if (cleanupFailure != writeFailure) {
+                    writeFailure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw writeFailure;
+        }
+    }
+}

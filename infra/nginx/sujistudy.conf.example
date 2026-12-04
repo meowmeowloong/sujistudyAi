@@ -1,0 +1,74 @@
+# 速吉学习（sujistudy）Nginx 反向代理与内部视频直连加速示例配置
+# 启用 X-Accel-Redirect 视频直连时，后端需同步设置：
+#   SUJISTUDY_VIDEO_DELIVERY_MODE=accel
+#   SUJISTUDY_VIDEO_ACCEL_PREFIX=/_minio_internal
+
+server {
+    listen 80;
+    server_name _;
+
+    root /www/wwwroot/sujistudy;
+    index index.html;
+
+    client_max_body_size 100m;
+
+    # AI 助手 SSE 流式接口必须关闭响应缓冲与缓存，避免分块输出被整包滞留。
+    location ~ ^/api/harness/runs/[^/]+/assistant/chat/stream$ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # 后端 API 反向代理，透传真实客户端地址与协议。
+    location /api/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # 受保护的 MinIO 内部直连通道，仅允许后端通过 X-Accel-Redirect 内部跳转。
+    location /_minio_internal/ {
+        internal;
+        proxy_pass http://127.0.0.1:9000/;
+        proxy_http_version 1.1;
+        # Host 必须与后端 SUJISTUDY_MINIO_ENDPOINT 中的主机与端口一致，以便 MinIO 正常校验 SigV4 签名。
+        proxy_set_header Host 127.0.0.1:9000;
+        proxy_set_header Connection "";
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_set_header X-Amz-Security-Token "";
+        proxy_set_header X-Amz-Date "";
+        proxy_set_header X-Amz-Content-Sha256 "";
+        proxy_set_header X-Amz-Algorithm "";
+        proxy_set_header X-Amz-Credential "";
+        proxy_set_header X-Amz-SignedHeaders "";
+        proxy_set_header X-Amz-Signature "";
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_hide_header x-amz-id-2;
+        proxy_hide_header x-amz-request-id;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # 前端单页应用静态资源与路由回退。
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

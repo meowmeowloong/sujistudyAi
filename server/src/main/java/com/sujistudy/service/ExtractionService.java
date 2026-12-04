@@ -1,0 +1,208 @@
+package com.sujistudy.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.sujistudy.entity.Material;
+import com.sujistudy.entity.MaterialBlock;
+import com.sujistudy.extract.DocxDocumentExtractor;
+import com.sujistudy.extract.DocumentExtractor;
+import com.sujistudy.extract.DocumentFormat;
+import com.sujistudy.extract.ExtractedBlock;
+import com.sujistudy.extract.MineruDocumentExtractor;
+import com.sujistudy.extract.PdfDocumentExtractor;
+import com.sujistudy.extract.PptxDocumentExtractor;
+import com.sujistudy.mapper.MaterialBlockMapper;
+import com.sujistudy.mapper.MaterialMapper;
+import com.sujistudy.model.MaterialType;
+import com.sujistudy.storage.StorageProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+@Service
+public class ExtractionService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ExtractionService.class);
+    private static final Pattern MARKDOWN_HEADING = Pattern.compile("^#{1,6}\\s+(.+?)(?:\\s+#+)?$");
+
+    private final MaterialMapper materialMapper;
+    private final MaterialBlockMapper materialBlockMapper;
+    private final StorageProvider storageProvider;
+    private final PdfDocumentExtractor pdfExtractor;
+    private final PptxDocumentExtractor pptxExtractor;
+    private final DocxDocumentExtractor docxExtractor;
+    private final MineruDocumentExtractor mineruExtractor;
+    private final String docParser;
+
+    public ExtractionService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
+                             StorageProvider storageProvider, PdfDocumentExtractor pdfExtractor,
+                             PptxDocumentExtractor pptxExtractor, DocxDocumentExtractor docxExtractor,
+                             MineruDocumentExtractor mineruExtractor,
+                             @Value("${SUJISTUDY_DOC_PARSER:mineru}") String docParser) {
+        this.materialMapper = materialMapper;
+        this.materialBlockMapper = materialBlockMapper;
+        this.storageProvider = storageProvider;
+        this.pdfExtractor = pdfExtractor;
+        this.pptxExtractor = pptxExtractor;
+        this.docxExtractor = docxExtractor;
+        this.mineruExtractor = mineruExtractor;
+        this.docParser = docParser;
+    }
+
+    @Transactional
+    public ExtractionResult extract(Long materialId) {
+        validateMaterialId(materialId);
+        // 同一材料的抽取按顺序执行，避免并发请求重复写入文本块。
+        Material material = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
+                .eq(Material::getId, materialId)
+                .last("FOR UPDATE"));
+        if (material == null) {
+            throw new MaterialNotFoundException("材料不存在，请先创建材料并完成上传");
+        }
+        String objectKey = material.getObjectKey();
+        if (objectKey == null || objectKey.isBlank()) {
+            throw new IllegalArgumentException("请先完成上传");
+        }
+
+        if (material.getMaterialType() == MaterialType.VIDEO) {
+            throw new IllegalArgumentException("不支持该类型的文档抽取：" + material.getMaterialType());
+        }
+        byte[] document;
+        try (InputStream in = storageProvider.getObject(objectKey)) {
+            document = in.readAllBytes();
+        } catch (IOException exception) {
+            throw new IllegalStateException("读取文档失败", exception);
+        }
+        boolean textDocument = !DocumentFormat.supports(document) && !DocumentFormat.isBinary(document);
+        DocumentExtractor.Extraction extraction = textDocument ? extractText(document) : extract(document);
+
+        List<MaterialBlock> blocks = extraction.blocks().stream()
+                .map(block -> toMaterialBlock(materialId, block))
+                .toList();
+        var deleteQuery = Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, materialId);
+        if (textDocument) {
+            deleteQuery.ne(MaterialBlock::getBlockType, "IMAGE");
+        }
+        materialBlockMapper.delete(deleteQuery);
+        if (!blocks.isEmpty()) {
+            materialBlockMapper.insert(blocks);
+        }
+        materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
+                .eq(Material::getId, materialId)
+                .set(Material::getPageCount, extraction.pageCount()));
+        return new ExtractionResult(materialId, blocks.size(), extraction.pageCount());
+    }
+
+    public List<MaterialBlock> listBlocks(Long materialId) {
+        validateMaterialId(materialId);
+        if (materialMapper.selectById(materialId) == null) {
+            throw new MaterialNotFoundException("材料不存在");
+        }
+        return materialBlockMapper.selectList(Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, materialId)
+                .orderByAsc(MaterialBlock::getBlockIndex));
+    }
+
+    private DocumentExtractor.Extraction extractText(byte[] document) {
+        String raw = new String(document, StandardCharsets.UTF_8);
+        if (raw.startsWith("\uFEFF")) {
+            raw = raw.substring(1);
+        }
+        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+        List<ExtractedBlock> blocks = new ArrayList<>();
+        StringBuilder paragraph = new StringBuilder();
+        boolean inCodeFence = false;
+        for (String line : normalized.split("\n", -1)) {
+            String stripped = line.strip();
+            if (stripped.startsWith("```") || stripped.startsWith("~~~")) {
+                inCodeFence = !inCodeFence;
+            } else if (!inCodeFence) {
+                Matcher heading = MARKDOWN_HEADING.matcher(stripped);
+                if (heading.matches()) {
+                    flushParagraph(paragraph, blocks);
+                    String title = heading.group(1).strip();
+                    if (!title.isEmpty()) {
+                        blocks.add(new ExtractedBlock("TITLE", 1, null, blocks.size(), title));
+                    }
+                    continue;
+                }
+            }
+            if (line.isBlank()) {
+                flushParagraph(paragraph, blocks);
+            } else {
+                if (paragraph.length() > 0) {
+                    paragraph.append('\n');
+                }
+                paragraph.append(line.stripTrailing());
+            }
+        }
+        flushParagraph(paragraph, blocks);
+        return new DocumentExtractor.Extraction(blocks, 1);
+    }
+
+    private static void flushParagraph(StringBuilder paragraph, List<ExtractedBlock> blocks) {
+        if (paragraph.length() == 0) {
+            return;
+        }
+        String text = paragraph.toString().strip();
+        paragraph.setLength(0);
+        if (!text.isEmpty()) {
+            blocks.add(new ExtractedBlock("PARAGRAPH", 1, null, blocks.size(), text));
+        }
+    }
+
+    private DocumentExtractor.Extraction extract(byte[] document) {
+        DocumentFormat format = DocumentFormat.detect(document);
+        if ("mineru".equalsIgnoreCase(docParser.strip())) {
+            try {
+                return mineruExtractor.extractWithPageCount(new ByteArrayInputStream(document));
+            } catch (RuntimeException exception) {
+                LOGGER.warn("DOC parser fallback to pdfbox", exception);
+            }
+        }
+        DocumentExtractor extractor = switch (format) {
+            case PDF -> pdfExtractor;
+            case PPTX -> pptxExtractor;
+            case DOCX -> docxExtractor;
+        };
+        return extractor.extractWithPageCount(new ByteArrayInputStream(document));
+    }
+
+    private void validateMaterialId(Long materialId) {
+        if (materialId == null || materialId <= 0) {
+            throw new IllegalArgumentException("材料 ID 必须大于 0");
+        }
+    }
+
+    private MaterialBlock toMaterialBlock(Long materialId, ExtractedBlock block) {
+        MaterialBlock materialBlock = new MaterialBlock();
+        materialBlock.setMaterialId(materialId);
+        materialBlock.setBlockType(block.blockType());
+        materialBlock.setPageNo(block.pageNo());
+        materialBlock.setSlideNo(block.slideNo());
+        materialBlock.setBlockIndex(block.blockIndex());
+        materialBlock.setText(block.text());
+        return materialBlock;
+    }
+
+    public record ExtractionResult(Long materialId, int blockCount, int pageCount) {
+    }
+
+    public static class MaterialNotFoundException extends IllegalArgumentException {
+
+        public MaterialNotFoundException(String message) {
+            super(message);
+        }
+    }
+}

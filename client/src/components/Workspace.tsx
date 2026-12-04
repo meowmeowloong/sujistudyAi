@@ -1,0 +1,368 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
+import { ArrowRight, BookOpen, LibraryBig, LogOut, Settings2, Shield, Sparkles, UserRound } from 'lucide-react';
+import { getToken, listMaterials, me, setToken, startRun } from '../api';
+import type { Material, ModelCapability, PackEvidence, PackView, UserProfile } from '../api';
+import AssistantPanel from '../AssistantPanel';
+import { errorMessage, requestFailure } from '../lib/formatters';
+import { readRecentRuns, readRunId, rememberRun, removeRecentRun, writeRunId } from '../lib/storage';
+import { useStudyRun } from '../lib/useStudyRun';
+import AdminConsole from './AdminConsole';
+import MaterialsView from './MaterialsView';
+import ModelSettings from './ModelSettings';
+import NotesView from './NotesView';
+import PreviewPanel from './PreviewPanel';
+import type { PreviewSelection } from './PreviewPanel';
+import ReviewHistory from './ReviewHistory';
+import RunProgress from './RunProgress';
+import ThemeToggle from './ThemeToggle';
+import { useToast } from './Toast';
+import { Brand, RequestNotice, Skeleton } from './Ui';
+import VideoSummaryModal from './VideoSummaryModal';
+
+type WorkspaceView = 'materials' | 'notes';
+
+export default function Workspace({ profile, token }: { profile: UserProfile; token: string }) {
+  const [initialRun] = useState(readRunId);
+  const [view, setView] = useState<WorkspaceView>(initialRun ? 'notes' : 'materials');
+  const [profileState, setProfileState] = useState(profile);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSlot, setSettingsSlot] = useState<ModelCapability>('chat');
+  const [materials, setMaterials] = useState<Material[]>([]);
+  const [materialsLoading, setMaterialsLoading] = useState(true);
+  const [materialsError, setMaterialsError] = useState('');
+  const [recent, setRecent] = useState(() => readRecentRuns(profile.id));
+  const [starting, setStarting] = useState(false);
+  const [startFailure, setStartFailure] = useState<ReturnType<typeof requestFailure> | null>(null);
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [videoSummary, setVideoSummary] = useState<{ material: Material; trigger: HTMLButtonElement } | null>(null);
+  const [assistantDraft, setAssistantDraft] = useState<{ text: string } | null>(null);
+  const [citation, setCitation] = useState<{ pointId: number } | null>(null);
+  const content = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const urlRunId = useRef(initialRun);
+  const previewTrigger = useRef<HTMLElement | null>(null);
+  const focusNotes = useRef(false);
+  const startRequest = useRef<symbol | null>(null);
+  const materialsRequest = useRef<AbortController | null>(null);
+  const deletedMaterialIds = useRef(new Set<number>());
+  const quotaRequest = useRef<AbortController | null>(null);
+  const notify = useToast();
+  const quota = profileState.quota;
+  const isAdmin = profileState.role === 'ADMIN';
+
+  useEffect(() => {
+    setProfileState(profile);
+  }, [profile]);
+
+  const openSettings = useCallback((event?: MouseEvent<HTMLButtonElement>, slot: ModelCapability = 'chat') => {
+    event?.currentTarget.focus({ preventScroll: true });
+    setSettingsSlot(slot);
+    setSettingsOpen(true);
+  }, []);
+  const isMaterialDeleted = useCallback((id: number) => deletedMaterialIds.current.has(id), []);
+  const clearPreviews = useCallback(() => {
+    setPreview(null);
+    setVideoSummary(null);
+  }, []);
+
+  const onLoaded = useCallback((pack: PackView, generated: boolean) => {
+    setRecent(rememberRun(profile.id, pack.pack.runId, pack.pack.title || '复习笔记'));
+    if (generated) {
+      clearPreviews();
+      setView('notes');
+      focusNotes.current = true;
+      notify('复习笔记已生成。', 'success');
+    }
+  }, [clearPreviews, notify, profile.id]);
+  const { studyRun, load } = useStudyRun(initialRun, onLoaded);
+
+  const refreshProfile = useCallback(() => {
+    if (getToken() !== token) return;
+    quotaRequest.current?.abort();
+    const controller = new AbortController();
+    quotaRequest.current = controller;
+    void me(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setProfileState(result);
+    }).catch(() => {});
+  }, [token]);
+
+  const refreshMaterials = useCallback(() => {
+    materialsRequest.current?.abort();
+    const controller = new AbortController();
+    materialsRequest.current = controller;
+    setMaterialsLoading(true);
+    void listMaterials(controller.signal).then((items) => {
+      if (!controller.signal.aborted) {
+        setMaterials(items.filter(({ id }) => !isMaterialDeleted(id)));
+        setMaterialsError('');
+      }
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setMaterialsError(errorMessage(cause));
+    }).finally(() => {
+      if (!controller.signal.aborted) setMaterialsLoading(false);
+    });
+  }, [isMaterialDeleted]);
+
+  const removeMaterial = useCallback((materialId: number) => {
+    // 已发出的列表请求可能在删除成功后才收到旧列表。
+    deletedMaterialIds.current.add(materialId);
+    setMaterials((items) => items.filter(({ id }) => id !== materialId));
+    setVideoSummary((summary) => summary?.material.id === materialId ? null : summary);
+  }, []);
+
+  useEffect(() => {
+    refreshMaterials();
+    return () => {
+      materialsRequest.current?.abort();
+      quotaRequest.current?.abort();
+      startRequest.current = null;
+    };
+  }, [refreshMaterials]);
+
+  useEffect(() => {
+    load(initialRun);
+    const restore = () => {
+      const id = readRunId();
+      if (id === urlRunId.current) return;
+      urlRunId.current = id;
+      if (startRequest.current) {
+        startRequest.current = null;
+        setStarting(false);
+      }
+      setStartFailure(null);
+      setView(id ? 'notes' : 'materials');
+      clearPreviews();
+      setAssistantDraft(null);
+      setCitation(null);
+      load(id);
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [clearPreviews, initialRun, load]);
+
+  useLayoutEffect(() => {
+    (document.scrollingElement ?? document.documentElement).scrollTop = 0;
+  }, [view, studyRun.id]);
+
+  useLayoutEffect(() => {
+    if (view === 'notes' && focusNotes.current) {
+      heading.current?.focus({ preventScroll: true });
+      focusNotes.current = false;
+    }
+  }, [view, studyRun.id, studyRun.pack]);
+
+  const pack = studyRun.pack;
+
+  function openRun(id: string) {
+    if (startRequest.current || (studyRun.generated && studyRun.loading)) return;
+    writeRunId(id);
+    urlRunId.current = id;
+    setView('notes');
+    clearPreviews();
+    setStartFailure(null);
+    if (pack && id === studyRun.id) {
+      setRecent(rememberRun(profile.id, pack.pack.runId, pack.pack.title || '复习笔记'));
+      if (view === 'notes') heading.current?.focus({ preventScroll: true });
+      else focusNotes.current = true;
+      return;
+    }
+    focusNotes.current = true;
+    setCitation(null);
+    setAssistantDraft(null);
+    load(id);
+  }
+
+  async function generate(ids: number[]) {
+    if (startRequest.current || studyRun.loading || !ids.length) return;
+    const request = Symbol();
+    startRequest.current = request;
+    setStarting(true);
+    setStartFailure(null);
+    try {
+      const result = await startRun(ids);
+      const updated = rememberRun(profile.id, result.runId, '复习笔记');
+      if (getToken() === token) setRecent(updated);
+      if (startRequest.current !== request) return;
+      writeRunId(result.runId);
+      urlRunId.current = result.runId;
+      clearPreviews();
+      setCitation(null);
+      setAssistantDraft(null);
+      load(result.runId, true);
+    } catch (cause) {
+      if (startRequest.current === request) setStartFailure(requestFailure(cause));
+    } finally {
+      if (startRequest.current === request) {
+        startRequest.current = null;
+        setStarting(false);
+      }
+      refreshProfile();
+    }
+  }
+
+  function selectView(next: WorkspaceView) {
+    setAdminOpen(false);
+    if (view === next) return;
+    clearPreviews();
+    setView(next);
+  }
+
+  function selectPreview(selection: PreviewSelection) {
+    const active = document.activeElement;
+    previewTrigger.current = active instanceof HTMLElement ? active : null;
+    setPreview(selection);
+  }
+
+  function closePreview() {
+    clearPreviews();
+    const anchor = previewTrigger.current;
+    if (anchor?.isConnected && !anchor.closest('[hidden]')) anchor.focus();
+    else if (view === 'notes') heading.current?.focus();
+    else content.current?.focus();
+  }
+
+  function showEvidence(evidence: PackEvidence, pointName?: string, title?: string | null) {
+    selectPreview({ kind: 'evidence', evidence, pointName, title });
+  }
+
+  function openVideoSummary(material: Material, trigger: HTMLButtonElement) {
+    setVideoSummary({ material, trigger });
+  }
+
+  const openError = studyRun.failure && <div className="run-notice">
+    <RequestNotice failure={studyRun.failure} onOpenSettings={openSettings} />
+    {studyRun.id && studyRun.run?.run.status !== 'FAILED' && <button type="button" onClick={() => {
+      load(studyRun.id, studyRun.generated);
+      notify('正在重新读取复习笔记。');
+    }}>重试打开</button>}
+  </div>;
+  const generation = <>
+    <RunProgress run={starting ? null : studyRun.run} busy={starting || studyRun.loading} />
+    {startFailure && <RequestNotice failure={startFailure} onOpenSettings={openSettings} />}
+    {openError}
+  </>;
+  const history = {
+    items: recent,
+    activeId: studyRun.id,
+    disabled: starting || (studyRun.loading && studyRun.generated),
+    onOpen: openRun,
+    onRemove: (id: string) => setRecent(removeRecentRun(profile.id, id)),
+  };
+
+  return <div className="app">
+    <a className="skip-link" href="#workspace-content">跳到主要内容</a>
+    <header className="app-header">
+      <div className="app-bar">
+        <Brand />
+        <nav className="workspace-nav" aria-label="工作区">
+          <button type="button" aria-pressed={!adminOpen && view === 'materials'} onClick={() => selectView('materials')}>
+            <LibraryBig size={18} aria-hidden="true" />材料库
+          </button>
+          <button type="button" aria-pressed={!adminOpen && view === 'notes'} onClick={() => selectView('notes')}>
+            <BookOpen size={18} aria-hidden="true" />复习笔记
+          </button>
+        </nav>
+        <div className="account-actions">
+          {pack && <AssistantPanel key={pack.pack.runId} runId={pack.pack.runId} available={!adminOpen && view === 'notes'}
+            draftRequest={assistantDraft} onCitation={(pointId) => setCitation({ pointId })} />}
+          <ThemeToggle />
+          <div className="account-meta">
+            <span className="account-name"><UserRound size={15} aria-hidden="true" />{profileState.username}</span>
+            <span className="account-quota" aria-live="polite">
+              {quota.unlimited ? '本地不限量' : `今日剩余 ${quota.remaining} ／ ${quota.limit}`}
+            </span>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              className="quiet"
+              aria-pressed={adminOpen}
+              onClick={() => setAdminOpen((open) => !open)}
+            >
+              <Shield size={16} aria-hidden="true" />管理后台
+            </button>
+          )}
+          <button type="button" className="icon-button quiet" aria-label="设置" title="设置" onClick={(event) => openSettings(event)}>
+            <Settings2 size={18} aria-hidden="true" />
+          </button>
+          <button type="button" className="icon-button quiet" aria-label="退出登录" title="退出登录" onClick={() => {
+            writeRunId(null, 'replace');
+            setToken(null);
+          }}><LogOut size={18} aria-hidden="true" /></button>
+        </div>
+      </div>
+    </header>
+    <ModelSettings open={settingsOpen} initialSlot={settingsSlot} quotaLimit={quota.limit} quotaUnlimited={!!quota.unlimited}
+      onDismiss={() => setSettingsOpen(false)} onConfigChanged={refreshProfile} />
+
+    <main id="workspace-content" ref={content} tabIndex={-1}
+      className={`workbench workbench--${adminOpen ? 'admin' : view}${!adminOpen && preview ? ' has-preview' : ''}`}>
+      {adminOpen && isAdmin && (
+        <AdminConsole
+          currentUserId={profileState.id}
+          onBack={() => setAdminOpen(false)}
+          onSystemChanged={refreshProfile}
+        />
+      )}
+      <div className="workspace-body" hidden={adminOpen}>
+        {profileState.hasChatModel === false && !bannerDismissed && (
+          <div className="model-banner" role="status">
+            <div className="model-banner-text">
+              <Sparkles size={17} aria-hidden="true" />
+              <span>尚未配置文本对话模型，请先在「模型设置」中填写接口地址与 API Key 后再生成复习笔记或模拟卷。</span>
+            </div>
+            <div className="model-banner-actions">
+              <button type="button" className="primary button-small" onClick={(event) => openSettings(event, 'chat')}>
+                前往配置
+              </button>
+              <button type="button" className="quiet button-small" aria-label="忽略未配置模型提示"
+                onClick={() => setBannerDismissed(true)}>
+                忽略
+              </button>
+            </div>
+          </div>
+        )}
+        <div hidden={view !== 'materials'}>
+          <header className="workspace-heading">
+            <div>
+              <h1>材料库</h1>
+              <p className="muted">选择课程材料，生成带出处的复习笔记。</p>
+            </div>
+          </header>
+          <MaterialsView userId={profileState.id} materials={materials} loading={materialsLoading} loadError={materialsError}
+            onRefresh={refreshMaterials} onGenerate={(ids) => void generate(ids)} busy={starting || studyRun.loading}
+            active={!adminOpen && view === 'materials'} onOpenSummary={openVideoSummary} onMaterialDeleted={removeMaterial}
+            isMaterialDeleted={isMaterialDeleted} history={<ReviewHistory {...history} />} generation={generation} />
+        </div>
+        <div hidden={view !== 'notes'} className="notes-workspace">
+          <header className="workspace-heading notes-heading">
+            <div>
+              {pack && <p className="workspace-label">复习笔记</p>}
+              <h1 ref={heading} tabIndex={-1}>{pack?.pack.title || '复习笔记'}</h1>
+            </div>
+            <ReviewHistory {...history} compact />
+          </header>
+          {pack ? <NotesView key={pack.pack.runId} pack={pack} active={!adminOpen && view === 'notes'}
+            preview={preview?.evidence ?? null} citation={citation} onPreview={showEvidence}
+            onAsk={(text) => setAssistantDraft({ text })} onOpenSettings={openSettings} onQuotaChanged={refreshProfile} />
+            : starting || studyRun.loading ? <>
+              <Skeleton label={starting || studyRun.generated ? '正在生成复习笔记…' : '正在加载复习笔记…'} />
+              {(starting || studyRun.generated || studyRun.run) && <RunProgress run={studyRun.run} busy />}
+            </> : <section className="panel notes-empty">
+              <BookOpen size={30} aria-hidden="true" />
+              {openError ?? <p>打开一份最近的复习笔记，或从材料库生成新笔记。</p>}
+              <button type="button" onClick={() => selectView('materials')}>
+                前往材料库<ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </section>}
+        </div>
+      </div>
+      {!adminOpen && preview && <PreviewPanel selection={preview} onClose={closePreview} onOpenSummary={openVideoSummary} />}
+    </main>
+    {videoSummary && <VideoSummaryModal key={videoSummary.material.id} {...videoSummary} fallbackFocus={content}
+      onClose={() => setVideoSummary(null)} />}
+  </div>;
+}

@@ -1,0 +1,1 @@
+ALTER TABLE video_segment ADD COLUMN speaker VARCHAR(32) NULL;
