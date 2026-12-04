@@ -13,7 +13,9 @@
   把视频、讲义与笔记、课件、习题与测验、真题、作业对齐成一份<strong>每条结论都能点回原处</strong>的复习笔记。
   <br />
   <br />
-  <a href="#getting-started"><strong>快速开始 »</strong></a>
+  <a href="http://62.234.29.22/"><strong>线上演示</strong></a>
+  ·
+  <a href="#getting-started">快速开始</a>
   ·
   <a href="#architecture">系统架构</a>
   ·
@@ -21,7 +23,7 @@
   ·
   <a href="#development">开发者参考</a>
   ·
-  <a href="https://github.com/meowmeowloong/SpeedJiJi/issues/new">报告问题</a>
+  <a href="https://github.com/meowmeowloong/sujistudyAi/issues/new">报告问题</a>
 </p>
 
 ![Java][java-badge]
@@ -371,7 +373,9 @@ bash scripts/init-env.sh
 
 ## 部署概览
 
-线上生产环境采用轻量云单机架构：
+[打开速吉学习线上演示](http://62.234.29.22/)。当前公网入口使用 HTTP，适合浏览首页。请勿通过此入口提交真实密码、模型密钥或私有学习资料。
+
+线上环境采用轻量云单机架构：
 
 - Spring Boot jar 由 `systemd` 托管。Nginx 托管前端、反向代理 `/api`、关闭 SSE 响应缓冲，并在启用 `SUJISTUDY_VIDEO_DELIVERY_MODE=accel` 时通过 `/_minio_internal/` 转发经鉴权的预签名视频请求。参考 [infra/nginx/sujistudy.conf.example](infra/nginx/sujistudy.conf.example)。
 - **中间件隔离**：MySQL、Redis 7、RabbitMQ 3.13、MinIO 与 Qdrant 均以 Docker 容器运行并只绑定本机回环地址 `127.0.0.1`。
@@ -421,7 +425,7 @@ bash scripts/init-env.sh
 
 ## 开源协议
 
-本仓库暂未附带开源许可协议，将在正式面向社区公开时统一补充。
+本仓库已公开供查看。项目尚未附带开源许可协议。
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
@@ -437,14 +441,14 @@ bash scripts/init-env.sh
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
 <!-- Markdown 链接与徽章引用 -->
-[contributors-shield]: https://img.shields.io/github/contributors/meowmeowloong/SpeedJiJi.svg?style=for-the-badge
-[contributors-url]: https://github.com/meowmeowloong/SpeedJiJi/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/meowmeowloong/SpeedJiJi.svg?style=for-the-badge
-[forks-url]: https://github.com/meowmeowloong/SpeedJiJi/network/members
-[stars-shield]: https://img.shields.io/github/stars/meowmeowloong/SpeedJiJi.svg?style=for-the-badge
-[stars-url]: https://github.com/meowmeowloong/SpeedJiJi/stargazers
-[issues-shield]: https://img.shields.io/github/issues/meowmeowloong/SpeedJiJi.svg?style=for-the-badge
-[issues-url]: https://github.com/meowmeowloong/SpeedJiJi/issues
+[contributors-shield]: https://img.shields.io/github/contributors/meowmeowloong/sujistudyAi.svg?style=for-the-badge
+[contributors-url]: https://github.com/meowmeowloong/sujistudyAi/graphs/contributors
+[forks-shield]: https://img.shields.io/github/forks/meowmeowloong/sujistudyAi.svg?style=for-the-badge
+[forks-url]: https://github.com/meowmeowloong/sujistudyAi/network/members
+[stars-shield]: https://img.shields.io/github/stars/meowmeowloong/sujistudyAi.svg?style=for-the-badge
+[stars-url]: https://github.com/meowmeowloong/sujistudyAi/stargazers
+[issues-shield]: https://img.shields.io/github/issues/meowmeowloong/sujistudyAi.svg?style=for-the-badge
+[issues-url]: https://github.com/meowmeowloong/sujistudyAi/issues
 
 [java-badge]: https://img.shields.io/badge/Java-17-ED8B00?style=flat-square&logo=openjdk&logoColor=white
 [springboot-badge]: https://img.shields.io/badge/Spring_Boot-3.3.5-6DB33F?style=flat-square&logo=springboot&logoColor=white
