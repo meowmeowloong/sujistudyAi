@@ -72,7 +72,7 @@
     <li><a href="#roadmap">路线图</a></li>
     <li><a href="#contributing">参与贡献</a></li>
     <li><a href="#license">开源协议</a></li>
-    <li><a href="#acknowledgments">致谢</a></li>
+    <li><a href="#acknowledgments">贡献者与致谢</a></li>
   </ol>
 </details>
 
@@ -433,8 +433,9 @@ bash scripts/init-env.sh
 
 <a id="acknowledgments"></a>
 
-## 致谢
+## 贡献者与致谢
 
+- **AI 协作贡献者**：Codex、DSH、哈基米gemini。
 - README 版式结构参考开源项目 [othneildrew/Best-README-Template](https://github.com/othneildrew/Best-README-Template)。
 - 核心能力依托以下优秀开源项目与社区工具：[Spring Boot](https://spring.io/projects/spring-boot)、[LangChain4j](https://github.com/langchain4j/langchain4j)、[React](https://react.dev/)、[Vite](https://vitejs.dev/)、[Qdrant](https://qdrant.tech/)、[MinerU](https://github.com/opendatalab/MinerU)、[KaTeX](https://katex.org/) 与 [Shields.io](https://shields.io/)。
 
