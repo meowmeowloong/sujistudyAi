@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { ArrowRight, BookOpen, LibraryBig, LogOut, Settings2, Shield, Sparkles, UserRound } from 'lucide-react';
-import { getToken, listMaterials, me, setToken, startRun } from '../api';
-import type { Material, ModelCapability, PackEvidence, PackView, UserProfile } from '../api';
+import { ArrowRight, BookOpen, Shield, Sparkles, UserRound } from 'lucide-react';
+import { getToken, listMaterials, listNotes, me, setToken, startRun } from '../api';
+import type { Material, ModelCapability, NoteSummary, PackEvidence, PackView, UserProfile } from '../api';
 import AssistantPanel from '../AssistantPanel';
 import { errorMessage, requestFailure } from '../lib/formatters';
 import { readRecentRuns, readRunId, rememberRun, removeRecentRun, writeRunId } from '../lib/storage';
 import { useStudyRun } from '../lib/useStudyRun';
 import AdminConsole from './AdminConsole';
+import FloatingRail from './FloatingRail';
+import type { RailView } from './FloatingRail';
 import MaterialsView from './MaterialsView';
 import ModelSettings from './ModelSettings';
 import NotesView from './NotesView';
@@ -20,20 +22,22 @@ import { useToast } from './Toast';
 import { Brand, RequestNotice, Skeleton } from './Ui';
 import VideoSummaryModal from './VideoSummaryModal';
 
-type WorkspaceView = 'materials' | 'notes';
-
 export default function Workspace({ profile, token }: { profile: UserProfile; token: string }) {
   const [initialRun] = useState(readRunId);
-  const [view, setView] = useState<WorkspaceView>(initialRun ? 'notes' : 'materials');
+  const [view, setView] = useState<RailView>(initialRun ? 'notes' : 'materials');
   const [profileState, setProfileState] = useState(profile);
   const [adminOpen, setAdminOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSlot, setSettingsSlot] = useState<ModelCapability>('chat');
+  const [settings, setSettings] = useState<{ slot: ModelCapability; fromRail: boolean } | null>(null);
   const [materials, setMaterials] = useState<Material[]>([]);
+  const [materialCount, setMaterialCount] = useState(0);
   const [materialsLoading, setMaterialsLoading] = useState(true);
   const [materialsError, setMaterialsError] = useState('');
   const [recent, setRecent] = useState(() => readRecentRuns(profile.id));
+  const [notes, setNotes] = useState<NoteSummary[] | null>(null);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notesError, setNotesError] = useState('');
+  const [notesRetry, setNotesRetry] = useState(0);
   const [starting, setStarting] = useState(false);
   const [startFailure, setStartFailure] = useState<ReturnType<typeof requestFailure> | null>(null);
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
@@ -57,10 +61,9 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
     setProfileState(profile);
   }, [profile]);
 
-  const openSettings = useCallback((event?: MouseEvent<HTMLButtonElement>, slot: ModelCapability = 'chat') => {
+  const openSettings = useCallback((event?: MouseEvent<HTMLButtonElement>, slot: ModelCapability = 'chat', fromRail = false) => {
     event?.currentTarget.focus({ preventScroll: true });
-    setSettingsSlot(slot);
-    setSettingsOpen(true);
+    setSettings({ slot, fromRail });
   }, []);
   const isMaterialDeleted = useCallback((id: number) => deletedMaterialIds.current.has(id), []);
   const clearPreviews = useCallback(() => {
@@ -69,8 +72,15 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   }, []);
 
   const onLoaded = useCallback((pack: PackView, generated: boolean) => {
-    setRecent(rememberRun(profile.id, pack.pack.runId, pack.pack.title || '复习笔记'));
+    const { runId, createdAt } = pack.pack;
+    const title = pack.pack.title || '复习笔记';
+    setRecent(rememberRun(profile.id, runId, title));
     if (generated) {
+      setNotes((current) => {
+        if (current === null || !createdAt) return null;
+        const summary = { runId, title, updatedAt: createdAt, pointCount: pack.points.length };
+        return [summary, ...current.filter((item) => item.runId !== runId)].slice(0, 50);
+      });
       clearPreviews();
       setView('notes');
       focusNotes.current = true;
@@ -110,6 +120,7 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
     // 已发出的列表请求可能在删除成功后才收到旧列表。
     deletedMaterialIds.current.add(materialId);
     setMaterials((items) => items.filter(({ id }) => id !== materialId));
+    setPreview((selection) => selection?.kind === 'material' && selection.material.id === materialId ? null : selection);
     setVideoSummary((summary) => summary?.material.id === materialId ? null : summary);
   }, []);
 
@@ -155,6 +166,25 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   }, [view, studyRun.id, studyRun.pack]);
 
   const pack = studyRun.pack;
+  const shouldLoadNotes = view === 'notes' && !adminOpen && !pack && !starting && !studyRun.loading;
+
+  useEffect(() => {
+    if (!shouldLoadNotes) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setNotesLoading(true);
+    setNotesError('');
+    void listNotes(signal).then((items) => {
+      if (!signal.aborted) setNotes(items);
+    }).catch((cause: unknown) => {
+      if (signal.aborted) return;
+      setNotes(null);
+      setNotesError(errorMessage(cause) || '加载笔记列表失败，请重试。');
+    }).finally(() => {
+      if (!signal.aborted) setNotesLoading(false);
+    });
+    return () => controller.abort();
+  }, [shouldLoadNotes, notesRetry]);
 
   function openRun(id: string) {
     if (startRequest.current || (studyRun.generated && studyRun.loading)) return;
@@ -203,15 +233,20 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
     }
   }
 
-  function selectView(next: WorkspaceView) {
+  function selectView(next: RailView) {
     setAdminOpen(false);
     if (view === next) return;
     clearPreviews();
     setView(next);
   }
 
-  function selectPreview(selection: PreviewSelection) {
-    const active = document.activeElement;
+  function toggleAdmin() {
+    if (preview?.kind === 'material') setPreview(null);
+    setAdminOpen((open) => !open);
+  }
+
+  function selectPreview(selection: PreviewSelection, trigger?: HTMLButtonElement) {
+    const active = trigger ?? document.activeElement;
     previewTrigger.current = active instanceof HTMLElement ? active : null;
     setPreview(selection);
   }
@@ -253,21 +288,17 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   };
 
   return <div className="app">
+    <div className="workspace-aura" aria-hidden="true" />
     <a className="skip-link" href="#workspace-content">跳到主要内容</a>
     <header className="app-header">
-      <div className="app-bar">
+      <div className="app-bar glass">
         <Brand />
-        <nav className="workspace-nav" aria-label="工作区">
-          <button type="button" aria-pressed={!adminOpen && view === 'materials'} onClick={() => selectView('materials')}>
-            <LibraryBig size={18} aria-hidden="true" />材料库
-          </button>
-          <button type="button" aria-pressed={!adminOpen && view === 'notes'} onClick={() => selectView('notes')}>
-            <BookOpen size={18} aria-hidden="true" />复习笔记
-          </button>
-        </nav>
         <div className="account-actions">
           {pack && <AssistantPanel key={pack.pack.runId} runId={pack.pack.runId} available={!adminOpen && view === 'notes'}
             draftRequest={assistantDraft} onCitation={(pointId) => setCitation({ pointId })} />}
+          {isAdmin && <button type="button" className="account-admin" aria-pressed={adminOpen} onClick={toggleAdmin}>
+            <Shield aria-hidden="true" />管理后台
+          </button>}
           <ThemeToggle />
           <div className="account-meta">
             <span className="account-name"><UserRound size={15} aria-hidden="true" />{profileState.username}</span>
@@ -275,39 +306,30 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
               {quota.unlimited ? '本地不限量' : `今日剩余 ${quota.remaining} ／ ${quota.limit}`}
             </span>
           </div>
-          {isAdmin && (
-            <button
-              type="button"
-              className="quiet"
-              aria-pressed={adminOpen}
-              onClick={() => setAdminOpen((open) => !open)}
-            >
-              <Shield size={16} aria-hidden="true" />管理后台
-            </button>
-          )}
-          <button type="button" className="icon-button quiet" aria-label="设置" title="设置" onClick={(event) => openSettings(event)}>
-            <Settings2 size={18} aria-hidden="true" />
-          </button>
-          <button type="button" className="icon-button quiet" aria-label="退出登录" title="退出登录" onClick={() => {
-            writeRunId(null, 'replace');
-            setToken(null);
-          }}><LogOut size={18} aria-hidden="true" /></button>
         </div>
       </div>
     </header>
-    <ModelSettings open={settingsOpen} initialSlot={settingsSlot} quotaLimit={quota.limit} quotaUnlimited={!!quota.unlimited}
-      onDismiss={() => setSettingsOpen(false)} onConfigChanged={refreshProfile} />
+    <FloatingRail view={view} onSelectView={selectView} materialCount={materialCount} noteCount={notes?.length ?? recent.length}
+      isAdmin={isAdmin} adminOpen={adminOpen} onToggleAdmin={toggleAdmin}
+      keepOpen={settings?.fromRail} onOpenSettings={(event) => openSettings(event, 'chat', true)} onLogout={() => {
+        writeRunId(null, 'replace');
+        setToken(null);
+      }} />
+    <ModelSettings open={settings !== null} initialSlot={settings?.slot} quotaLimit={quota.limit} quotaUnlimited={!!quota.unlimited}
+      onDismiss={() => setSettings(null)} onConfigChanged={refreshProfile} />
 
     <main id="workspace-content" ref={content} tabIndex={-1}
-      className={`workbench workbench--${adminOpen ? 'admin' : view}${!adminOpen && preview ? ' has-preview' : ''}`}>
+      className={`workbench paper-bg workbench--${adminOpen ? 'admin' : view}${!adminOpen && preview ? ' has-preview' : ''}`}>
       {adminOpen && isAdmin && (
-        <AdminConsole
-          currentUserId={profileState.id}
-          onBack={() => setAdminOpen(false)}
-          onSystemChanged={refreshProfile}
-        />
+        <div className="workspace-sheet glass">
+          <AdminConsole
+            currentUserId={profileState.id}
+            onBack={() => setAdminOpen(false)}
+            onSystemChanged={refreshProfile}
+          />
+        </div>
       )}
-      <div className="workspace-body" hidden={adminOpen}>
+      <div className="workspace-body glass" hidden={adminOpen}>
         {profileState.hasChatModel === false && !bannerDismissed && (
           <div className="model-banner" role="status">
             <div className="model-banner-text">
@@ -326,38 +348,54 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
           </div>
         )}
         <div hidden={view !== 'materials'}>
-          <header className="workspace-heading">
-            <div>
-              <h1>材料库</h1>
-              <p className="muted">选择课程材料，生成带出处的复习笔记。</p>
-            </div>
-          </header>
           <MaterialsView userId={profileState.id} materials={materials} loading={materialsLoading} loadError={materialsError}
-            onRefresh={refreshMaterials} onGenerate={(ids) => void generate(ids)} busy={starting || studyRun.loading}
-            active={!adminOpen && view === 'materials'} onOpenSummary={openVideoSummary} onMaterialDeleted={removeMaterial}
+            onRefresh={refreshMaterials} onCountChange={setMaterialCount} onGenerate={(ids) => void generate(ids)} busy={starting || studyRun.loading}
+            active={!adminOpen && view === 'materials'}
+            onPreviewMaterial={(material, trigger) => selectPreview({ kind: 'material', material }, trigger)}
+            onFilterChange={() => setPreview(null)} onOpenSummary={openVideoSummary} onMaterialDeleted={removeMaterial}
             isMaterialDeleted={isMaterialDeleted} history={<ReviewHistory {...history} />} generation={generation} />
         </div>
         <div hidden={view !== 'notes'} className="notes-workspace">
           <header className="workspace-heading notes-heading">
-            <div>
+            <div className="heading-pill glass notes-heading-title">
               {pack && <p className="workspace-label">复习笔记</p>}
               <h1 ref={heading} tabIndex={-1}>{pack?.pack.title || '复习笔记'}</h1>
             </div>
             <ReviewHistory {...history} compact />
           </header>
           {pack ? <NotesView key={pack.pack.runId} pack={pack} active={!adminOpen && view === 'notes'}
-            preview={preview?.evidence ?? null} citation={citation} onPreview={showEvidence}
+            preview={preview?.kind === 'evidence' ? preview.evidence : null} citation={citation} onPreview={showEvidence}
             onAsk={(text) => setAssistantDraft({ text })} onOpenSettings={openSettings} onQuotaChanged={refreshProfile} />
             : starting || studyRun.loading ? <>
               <Skeleton label={starting || studyRun.generated ? '正在生成复习笔记…' : '正在加载复习笔记…'} />
               {(starting || studyRun.generated || studyRun.run) && <RunProgress run={studyRun.run} busy />}
-            </> : <section className="panel notes-empty">
-              <BookOpen size={30} aria-hidden="true" />
-              {openError ?? <p>打开一份最近的复习笔记，或从材料库生成新笔记。</p>}
-              <button type="button" onClick={() => selectView('materials')}>
-                前往材料库<ArrowRight size={16} aria-hidden="true" />
-              </button>
-            </section>}
+            </> : <>
+              {openError}
+              {notesError && <div className="run-notice">
+                <p className="error" role="alert">{notesError}</p>
+                <button type="button" onClick={() => setNotesRetry((retry) => retry + 1)}>重试</button>
+              </div>}
+              {notesLoading && !notes?.length ? <Skeleton label="正在加载笔记列表…" />
+                : notes?.length ? <ul className="notes-list" role="list" aria-label="复习笔记列表">
+                  {notes.map(({ runId, title, updatedAt, pointCount }) => <li key={runId}>
+                    <button type="button" onClick={() => openRun(runId)}>
+                      <strong>{title}</strong>
+                      <span className="notes-list-meta">
+                        <span>更新于 <time dateTime={updatedAt}>
+                          {new Date(updatedAt).toLocaleString('zh-CN', { hour12: false })}
+                        </time></span>
+                        <span>{pointCount} 个考点</span>
+                      </span>
+                    </button>
+                  </li>)}
+                </ul> : <section className="panel notes-empty">
+                  <BookOpen size={30} aria-hidden="true" />
+                  <p>打开一份最近的复习笔记，或从材料库生成新笔记。</p>
+                  <button type="button" onClick={() => selectView('materials')}>
+                    前往材料库<ArrowRight size={16} aria-hidden="true" />
+                  </button>
+                </section>}
+            </>}
         </div>
       </div>
       {!adminOpen && preview && <PreviewPanel selection={preview} onClose={closePreview} onOpenSummary={openVideoSummary} />}

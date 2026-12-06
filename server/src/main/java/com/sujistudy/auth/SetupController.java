@@ -93,9 +93,6 @@ public class SetupController {
                 ? ("cloud".equals(deployMode) ? "jlu-email" : "open")
                 : AuthConfigService.normalizeRegistrationMode(request.registrationMode());
         boolean emailVerifyEnabled = Boolean.TRUE.equals(request.emailVerifyEnabled());
-        if (("jlu-email".equals(registrationMode) || emailVerifyEnabled) && domains.isEmpty()) {
-            domains.add("jlu.edu.cn");
-        }
 
         int defaultDailyQuota = request.defaultDailyQuota() == null ? 20 : request.defaultDailyQuota();
         if (defaultDailyQuota < 0) {

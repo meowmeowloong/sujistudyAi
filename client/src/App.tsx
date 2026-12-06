@@ -1,13 +1,95 @@
-import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { MouseEvent } from 'react';
 import { ApiError, getSessionKey, getSetupStatus, getToken, me, setToken, subscribeToToken } from './api';
 import type { SetupStatus, UserProfile } from './api';
+import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import SetupWizard from './components/SetupWizard';
 import { ToastProvider } from './components/Toast';
 import { Brand, Skeleton } from './components/Ui';
 import { errorMessage } from './lib/formatters';
 
+type SetupState =
+  | { phase: 'checking' }
+  | { phase: 'needed'; status: SetupStatus }
+  | { phase: 'ready'; deployMode?: SetupStatus['deployMode'] };
+
 const Workspace = lazy(() => import('./components/Workspace'));
+
+function isBackdropHit(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+  const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+  const { clientX, clientY } = event;
+  return clientX < left || clientX >= right || clientY < top || clientY >= bottom;
+}
+
+function LoginDialog({ notice, onClearNotice, onClose }: {
+  notice: string;
+  onClearNotice: () => void;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedBackdrop = useRef(false);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    dialog.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.focus({ preventScroll: true });
+    return () => { if (dialog.open) dialog.close(); };
+  }, []);
+
+  return <dialog ref={dialogRef} className="login-dialog glass" aria-label="登录"
+    onMouseDown={(event) => { pressedBackdrop.current = isBackdropHit(event); }}
+    onClick={(event) => {
+      const wasPressedOnBackdrop = pressedBackdrop.current;
+      pressedBackdrop.current = false;
+      if (wasPressedOnBackdrop && isBackdropHit(event)) onClose();
+    }}
+    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    <LoginPage dialog notice={notice} onClearNotice={onClearNotice} />
+  </dialog>;
+}
+
+function SignedOut({ deployMode, notice, onClearNotice }: {
+  deployMode?: SetupStatus['deployMode'];
+  notice: string;
+  onClearNotice: () => void;
+}) {
+  const [loginOpen, setLoginOpen] = useState(Boolean(notice));
+  const loginTrigger = useRef<HTMLButtonElement | null>(null);
+  const open = loginOpen || Boolean(notice);
+
+  // 账户被停用等场景会带着通知进入，此时也要按用户主动打开处理，
+  // 否则提交时清掉通知会把整个弹窗连同输入内容一起卸载。
+  useEffect(() => {
+    if (notice) setLoginOpen(true);
+  }, [notice]);
+
+  // 弹窗卸载、站点从 inert 恢复之后再还焦点，否则焦点会被浏览器回落为 body。
+  useEffect(() => {
+    if (open) return;
+    const timer = window.setTimeout(() => {
+      const trigger = loginTrigger.current;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  function openLogin(trigger: HTMLButtonElement | null) {
+    loginTrigger.current = trigger;
+    setLoginOpen(true);
+  }
+  function closeLogin() {
+    setLoginOpen(false);
+    onClearNotice();
+  }
+
+  return <>
+    <LandingPage onLogin={openLogin} onEnter={openLogin} deployMode={deployMode} />
+    {open && <LoginDialog notice={notice} onClearNotice={onClearNotice} onClose={closeLogin} />}
+  </>;
+}
 
 function Session({
   token,
@@ -57,32 +139,31 @@ function Session({
 
 export default function App() {
   const token = useSyncExternalStore(subscribeToToken, getToken);
-  const [setupState, setSetupState] = useState<'checking' | 'needed' | 'ready'>('checking');
-  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [setupState, setSetupState] = useState<SetupState>({ phase: 'checking' });
   const [authNotice, setAuthNotice] = useState('');
 
   useEffect(() => {
+    if (setupState.phase !== 'checking') return;
     const controller = new AbortController();
     void getSetupStatus(controller.signal).then((status) => {
       if (controller.signal.aborted) return;
-      if (status && status.initialized === false) {
-        setSetupStatus(status);
-        setSetupState('needed');
+      if (status?.initialized === false) {
+        setSetupState({ phase: 'needed', status });
       } else {
-        setSetupState('ready');
+        setSetupState({ phase: 'ready', deployMode: status?.deployMode });
       }
     }).catch(() => {
-      if (!controller.signal.aborted) setSetupState('ready');
+      if (!controller.signal.aborted) setSetupState({ phase: 'ready' });
     });
     return () => controller.abort();
-  }, []);
+  }, [setupState.phase]);
 
   const handleAccountDisabled = useCallback((message: string) => {
     setAuthNotice(message);
     setToken(null);
   }, []);
 
-  if (setupState === 'checking') {
+  if (setupState.phase === 'checking') {
     return <ToastProvider key="setup-checking">
       <main className="session-state">
         <Brand />
@@ -93,15 +174,15 @@ export default function App() {
     </ToastProvider>;
   }
 
-  if (setupState === 'needed') {
+  if (setupState.phase === 'needed') {
     return <ToastProvider key="setup-wizard">
       <SetupWizard
-        initialStatus={setupStatus}
-        onCompleted={() => {
+        initialStatus={setupState.status}
+        onCompleted={({ config }) => {
           setAuthNotice('');
-          setSetupState('ready');
+          setSetupState({ phase: 'ready', deployMode: config.deployMode });
         }}
-        onAlreadyInitialized={() => setSetupState('ready')}
+        onAlreadyInitialized={() => setSetupState({ phase: 'checking' })}
       />
     </ToastProvider>;
   }
@@ -109,6 +190,6 @@ export default function App() {
   return <ToastProvider key={getSessionKey()}>
     {token
       ? <Session token={token} onAccountDisabled={handleAccountDisabled} />
-      : <LoginPage notice={authNotice} onClearNotice={() => setAuthNotice('')} />}
+      : <SignedOut deployMode={setupState.deployMode} notice={authNotice} onClearNotice={() => setAuthNotice('')} />}
   </ToastProvider>;
 }

@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, me, saveModelSlotConfig, setToken, startRun } from '../api';
-import type { Material, PackView, RunView, UserProfile } from '../api';
+import { deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, listNotes, me, saveModelSlotConfig, setToken, startRun } from '../api';
+import type { Material, NoteSummary, PackView, RunView, UserProfile } from '../api';
 import { copyText } from '../lib/clipboard';
-import { readRecentRuns } from '../lib/storage';
+import { readRecentRuns, rememberRun } from '../lib/storage';
 import { ToastProvider } from './Toast';
 import Workspace from './Workspace';
 
@@ -18,6 +18,7 @@ vi.mock('../api', async (importOriginal) => ({
   listActiveUploads: vi.fn(),
   listAdminUsers: vi.fn(),
   listMaterials: vi.fn(),
+  listNotes: vi.fn(),
   me: vi.fn(),
   saveModelSlotConfig: vi.fn(),
   startRun: vi.fn(),
@@ -47,6 +48,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/');
   vi.mocked(listActiveUploads).mockResolvedValue([]);
   vi.mocked(listMaterials).mockResolvedValue([{ id: 12, title: '课程课件', materialType: 'SLIDE', status: 'READY' }]);
+  vi.mocked(listNotes).mockResolvedValue([]);
   vi.mocked(getAuthConfig).mockResolvedValue({
     deployMode: 'cloud', registrationMode: 'off', allowedEmailDomains: [], accountManagementEnabled: false,
   });
@@ -61,15 +63,35 @@ beforeEach(() => {
 });
 
 describe('工作区模型设置与每日额度', () => {
-  it('在顶栏和模型设置显示本地免限额', async () => {
+  it('顶栏是一条玻璃胶囊，主题切换与账户信息都在胶囊内', () => {
+    openWorkspace();
+    const bar = document.querySelector('.app-header > .app-bar');
+    expect(bar).toHaveClass('glass', 'app-bar');
+    expect(bar).toContainElement(document.querySelector('.brand'));
+    expect(bar).toContainElement(screen.getByText('测试账户'));
+    expect(bar).toContainElement(screen.getByLabelText('外观主题'));
+    const meta = screen.getByText('测试账户').closest('.account-meta');
+    expect(meta).toContainElement(screen.getByText('今日剩余 12 ／ 12'));
+  });
+
+  it('在顶栏和模型设置显示本地免限额，紧凑侧栏的设置入口可恢复焦点', async ({ onTestFinished }) => {
+    const originalMatchMedia = window.matchMedia;
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...originalMatchMedia(query), matches: query.includes('(max-width: 1100px)'),
+    }));
+    onTestFinished(() => { matchMedia.mockRestore(); });
     openWorkspace({ ...profile, quota: { limit: 0, used: 0, remaining: 0, unlimited: true } });
     expect(screen.getByText('本地不限量')).toHaveClass('account-quota');
-    const trigger = screen.getByRole('button', { name: '设置' });
+    const rail = screen.getByRole('navigation', { name: '工作区' });
+    act(() => within(rail).getByRole('button', { name: '锁定侧栏' }).focus());
+    const trigger = within(rail).getByRole('button', { name: '设置' });
     fireEvent.click(trigger);
     const dialog = screen.getByRole('dialog', { name: '模型设置' });
     expect(within(dialog).getByText(/本地部署模式不限制每日使用次数/)).toBeVisible();
     await within(dialog).findByLabelText('模型地址');
-    fireEvent.click(within(dialog).getByRole('button', { name: '关闭模型设置' }));
+    fireEvent.keyDown(within(dialog).getByRole('button', { name: '关闭模型设置' }), { key: 'Escape' });
+    expect(rail).toHaveAttribute('data-open', 'true');
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
     expect(trigger).toHaveFocus();
   });
 
@@ -90,6 +112,115 @@ describe('工作区模型设置与每日额度', () => {
 });
 
 describe('复习笔记工作区', () => {
+  const note: NoteSummary = {
+    runId: 'tcp', title: '传输层复习笔记', updatedAt: '2026-12-06T08:30:00Z', pointCount: 3,
+  };
+
+  it('没有编号时加载服务端笔记列表，切换视图会取消旧请求', async () => {
+    rememberRun(profile.id, 'local', '本地笔记');
+    let resolveCancelled!: (items: NoteSummary[]) => void;
+    vi.mocked(listNotes).mockImplementationOnce(() => new Promise((resolve) => { resolveCancelled = resolve; }))
+      .mockResolvedValueOnce([note, { ...note, runId: 'http', title: '应用层复习笔记' }]);
+    openWorkspace();
+    const rail = within(screen.getByRole('navigation', { name: '工作区' }));
+    const notesButton = rail.getByRole('button', { name: '复习笔记' });
+    expect(notesButton).toHaveAccessibleDescription('1');
+    expect(listNotes).not.toHaveBeenCalled();
+
+    fireEvent.click(notesButton);
+    expect(screen.getByText('正在加载笔记列表…')).toBeVisible();
+    const [signal] = vi.mocked(listNotes).mock.calls[0];
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(rail.getByRole('button', { name: '材料库' }));
+    expect(signal?.aborted).toBe(true);
+
+    fireEvent.click(notesButton);
+    const list = within(await screen.findByRole('list', { name: '复习笔记列表' }));
+    const row = within(list.getByRole('button', { name: /传输层复习笔记/ }));
+    expect(row.getByText('传输层复习笔记')).toBeVisible();
+    expect(row.getByText('3 个考点')).toBeVisible();
+    expect(row.getByText(/更新于/).querySelector('time')).toHaveAttribute('datetime', note.updatedAt);
+    expect(list.getByRole('button', { name: /应用层复习笔记/ })).toBeVisible();
+    expect(notesButton).toHaveAccessibleDescription('2');
+    expect(listNotes).toHaveBeenCalledTimes(2);
+    expect(location.search).toBe('');
+
+    await act(async () => { resolveCancelled([{ ...note, runId: 'stale', title: '已取消的笔记' }]); });
+    expect(list.queryByRole('button', { name: /已取消的笔记/ })).toBeNull();
+    expect(notesButton).toHaveAccessibleDescription('2');
+  });
+
+  it('点笔记列表行会写入 URL 并读取正文，阅读时沿用已加载的复习包', async () => {
+    vi.mocked(listNotes).mockResolvedValueOnce([note]);
+    openWorkspace();
+    const rail = within(screen.getByRole('navigation', { name: '工作区' }));
+    const notesButton = rail.getByRole('button', { name: '复习笔记' });
+    fireEvent.click(notesButton);
+    fireEvent.click(await screen.findByRole('button', { name: /传输层复习笔记/ }));
+    expect(location.search).toBe('?runId=tcp');
+    expect(await screen.findByRole('heading', { name: '复习笔记 tcp' })).toBeVisible();
+    expect(getRun).toHaveBeenCalledWith(note.runId, expect.any(AbortSignal));
+    expect(getPack).toHaveBeenCalledWith(note.runId, expect.any(AbortSignal));
+
+    fireEvent.click(rail.getByRole('button', { name: '材料库' }));
+    fireEvent.click(notesButton);
+    expect(screen.getByRole('heading', { name: '复习笔记 tcp' })).toBeVisible();
+    expect(listNotes).toHaveBeenCalledTimes(1);
+  });
+
+  it('空列表支持刷新，并在生成首份笔记后更新服务端计数', async () => {
+    rememberRun(profile.id, 'local', '本地笔记');
+    let resolveRefresh!: (items: NoteSummary[]) => void;
+    vi.mocked(listNotes).mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+    vi.mocked(startRun).mockResolvedValueOnce({ runId: 'new', status: 'PENDING' });
+    const generated = packFor('new');
+    vi.mocked(getPack).mockResolvedValueOnce({
+      ...generated,
+      pack: { ...generated.pack, createdAt: '2026-12-06T09:00:00' },
+    });
+    openWorkspace();
+    const rail = within(screen.getByRole('navigation', { name: '工作区' }));
+    const notesButton = rail.getByRole('button', { name: '复习笔记' });
+    fireEvent.click(notesButton);
+    expect(await screen.findByText('打开一份最近的复习笔记，或从材料库生成新笔记。')).toBeVisible();
+    expect(notesButton).toHaveAccessibleDescription('0');
+    fireEvent.click(screen.getByRole('button', { name: '前往材料库' }));
+    expect(rail.getByRole('button', { name: '材料库' })).toHaveAttribute('aria-current', 'page');
+
+    fireEvent.click(notesButton);
+    expect(screen.getByText('正在加载笔记列表…')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '前往材料库' })).toBeNull();
+    await act(async () => { resolveRefresh([]); });
+    fireEvent.click(screen.getByRole('button', { name: '前往材料库' }));
+
+    expect(await screen.findByRole('button', { name: '例题：课程课件' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: '课程课件' }));
+    fireEvent.click(screen.getByRole('button', { name: '生成复习笔记' }));
+    expect(await screen.findByRole('heading', { name: '复习笔记 new' })).toBeVisible();
+    expect(notesButton).toHaveAccessibleDescription('1');
+    expect(listNotes).toHaveBeenCalledTimes(2);
+  });
+
+  it('列表请求失败时显示错误并保留本地计数，重试后显示服务端笔记', async () => {
+    rememberRun(profile.id, 'local', '本地笔记');
+    vi.mocked(listNotes).mockRejectedValueOnce(new Error()).mockResolvedValueOnce([note]);
+    openWorkspace();
+    const notesButton = within(screen.getByRole('navigation', { name: '工作区' }))
+      .getByRole('button', { name: '复习笔记' });
+    fireEvent.click(notesButton);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('加载笔记列表失败，请重试。');
+    const emptyText = screen.getByText('打开一份最近的复习笔记，或从材料库生成新笔记。');
+    expect(alert.compareDocumentPosition(emptyText)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(notesButton).toHaveAccessibleDescription('1');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('button', { name: /传输层复习笔记/ })).toBeVisible();
+    expect(listNotes).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('从编号打开、复制和恢复，移除的只是本地记录', async () => {
     const { unmount } = openWorkspace();
     const input = screen.getByRole('textbox', { name: '复习笔记编号' });
@@ -105,19 +236,23 @@ describe('复习笔记工作区', () => {
     unmount();
     openWorkspace();
     expect(await screen.findByRole('heading', { name: '复习笔记 tcp' })).toBeVisible();
-    fireEvent.click(within(screen.getByRole('navigation', { name: '工作区' })).getByRole('button', { name: '材料库' }));
+    const rail = within(screen.getByRole('navigation', { name: '工作区' }));
+    const notes = rail.getByRole('button', { name: '复习笔记' });
+    expect(notes).toHaveAccessibleDescription('1');
+    fireEvent.click(rail.getByRole('button', { name: '材料库' }));
     fireEvent.click(screen.getByRole('button', { name: '移除「复习笔记 tcp」的本地记录' }));
     expect(readRecentRuns(profile.id)).toEqual([]);
+    expect(notes).toHaveAccessibleDescription('0');
     expect(location.search).toBe('?runId=tcp');
-    fireEvent.click(within(screen.getByRole('navigation', { name: '工作区' })).getByRole('button', { name: '复习笔记' }));
+    fireEvent.click(notes);
     expect(screen.getByRole('heading', { name: '复习笔记 tcp' })).toBeVisible();
   });
 
   it('生成成功后同步编号并切换到阅读工作区', async () => {
     vi.mocked(startRun).mockResolvedValueOnce({ runId: 'new', status: 'PENDING' });
     openWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: /^课件 / }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: '课程课件' }));
+    expect(await screen.findByRole('button', { name: '例题：课程课件' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: '课程课件' }));
     fireEvent.click(screen.getByRole('button', { name: '生成复习笔记' }));
     expect(await screen.findByRole('heading', { name: '复习笔记 new' })).toBeVisible();
     expect(startRun).toHaveBeenCalledWith([12]);
@@ -130,8 +265,8 @@ describe('复习笔记工作区', () => {
     let receiveStart: (value: Awaited<ReturnType<typeof startRun>>) => void = () => {};
     vi.mocked(startRun).mockImplementationOnce(() => new Promise((resolve) => { receiveStart = resolve; }));
     openWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: /^课件 / }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: '课程课件' }));
+    expect(await screen.findByRole('button', { name: '例题：课程课件' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: '课程课件' }));
     fireEvent.click(screen.getByRole('button', { name: '生成复习笔记' }));
     act(() => {
       window.history.replaceState(null, '', '/?runId=old');
@@ -153,7 +288,7 @@ describe('视频总结工作区', () => {
   it('材料库打开视频总结时保留原来布局，关闭后恢复焦点', async () => {
     vi.mocked(listMaterials).mockResolvedValueOnce([video]);
     openWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: /^视频 / }));
+    expect(await screen.findByRole('button', { name: '预览：课程录像' })).toBeEnabled();
     const trigger = screen.getByRole('button', { name: '视频总结：课程录像' });
     fireEvent.click(trigger);
     const dialog = within(screen.getByRole('dialog', { name: '视频总结' }));
@@ -194,7 +329,9 @@ describe('视频总结工作区', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
     vi.mocked(deleteMaterial).mockImplementationOnce(() => new Promise((resolve) => { resolveDelete = resolve; }));
     openWorkspace();
-    fireEvent.click(await screen.findByRole('button', { name: /^视频 / }));
+    const materials = within(screen.getByRole('navigation', { name: '工作区' })).getByRole('button', { name: '材料库' });
+    await screen.findByRole('button', { name: '预览：课程录像' });
+    expect(materials).toHaveAccessibleDescription('1');
     fireEvent.click(screen.getByRole('button', { name: '刷新材料' }));
     fireEvent.click(screen.getByRole('button', { name: '删除：课程录像' }));
     const confirmation = within(screen.getByRole('alertdialog'));
@@ -206,10 +343,11 @@ describe('视频总结工作区', () => {
     await act(async () => { resolveDelete(); });
     expect(vi.mocked(deleteMaterial).mock.calls).toEqual([[5]]);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^视频 / })).toBeNull();
+    expect(screen.queryByRole('button', { name: '预览：课程录像' })).toBeNull();
     await act(async () => { resolveRefresh([video]); });
     expect(screen.getByText('还没有材料，上传后会自动显示。')).toBeVisible();
-    expect(screen.queryByRole('button', { name: /^视频 / })).toBeNull();
+    expect(screen.queryByRole('button', { name: '预览：课程录像' })).toBeNull();
+    expect(materials).toHaveAccessibleDescription('0');
   });
 
   it('在材料库删除未完成上传材料后同步移除左侧中断任务卡片与本地记录', async () => {
@@ -228,7 +366,7 @@ describe('视频总结工作区', () => {
     openWorkspace();
     expect(await screen.findByText(/已上传 1／2 片/)).toBeVisible();
 
-    fireEvent.click(screen.getByRole('button', { name: /^课件 / }));
+    expect(await screen.findByRole('button', { name: '删除：中断课件' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '删除：中断课件' }));
     fireEvent.click(within(screen.getByRole('alertdialog', { name: '删除材料' })).getByRole('button', { name: '确认删除' }));
 
@@ -264,11 +402,14 @@ describe('未配置模型引导与管理后台入口', () => {
 
   it('仅管理员显示管理后台按钮并可往返切换工作区', async () => {
     const { unmount } = openWorkspace();
-    expect(screen.queryByRole('button', { name: '管理后台' })).toBeNull();
+    const header = () => document.querySelector<HTMLElement>('.app-header')!;
+    expect(within(header()).queryByRole('button', { name: '管理后台' })).toBeNull();
     unmount();
 
     openWorkspace({ ...profile, role: 'ADMIN' });
-    const toggle = screen.getByRole('button', { name: '管理后台' });
+    const toggle = within(header()).getByRole('button', { name: '管理后台' });
+    expect(within(screen.getByRole('navigation', { name: '工作区' })).getByRole('button', { name: '管理后台（侧栏）' }))
+      .toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(toggle);
     expect(await screen.findByRole('heading', { name: '系统与用户管理' })).toBeVisible();
     expect(toggle).toHaveAttribute('aria-pressed', 'true');

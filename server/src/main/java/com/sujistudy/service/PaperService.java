@@ -67,6 +67,11 @@ public class PaperService {
 
     @Transactional
     public PaperPair generate(String runId, String description) {
+        return generate(runId, description, (stage, percent) -> {});
+    }
+
+    @Transactional
+    public PaperPair generate(String runId, String description, ProgressSink progress) {
         Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery().eq(Pack::getRunId, runId));
         if (pack == null) {
             throw new IllegalArgumentException("尚未生成复习笔记");
@@ -76,6 +81,7 @@ public class PaperService {
                 .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
         Map<String, Integer> frequencies = questionTypeFrequencies(runId);
         String storedDescription = blankToNull(description == null ? null : description.strip());
+        progress.update(Stage.SELECTING, 20);
         if (storedDescription != null) {
             points = selectPoints(points, description);
         }
@@ -104,7 +110,11 @@ public class PaperService {
                 pointName 必须与上面给定的一个考点名逐字一致。
                 options 为字符串数组，无选项时填 null。
                 """.formatted(scope, writeJson(frequencies), pointText);
-        List<QuestionView> questions = parseQuestions(llmSupport.completeJson(prompt).path("questions"), sourcesByPointName);
+        progress.update(Stage.GENERATING, 25);
+        JsonNode generated = llmSupport.completeJson(prompt);
+        progress.update(Stage.GENERATING, 85);
+        List<QuestionView> questions = parseQuestions(generated.path("questions"), sourcesByPointName);
+        progress.update(Stage.SAVING, 92);
         // 同一运行的两份卷连续写入，避免并发生成时交错。
         HarnessRun run = harnessRunMapper.selectOne(Wrappers.<HarnessRun>lambdaQuery()
                 .select(HarnessRun::getId)
@@ -377,6 +387,13 @@ public class PaperService {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException(exception);
         }
+    }
+
+    public enum Stage { PREPARING, SELECTING, GENERATING, SAVING, DONE }
+
+    @FunctionalInterface
+    public interface ProgressSink {
+        void update(Stage stage, int percent);
     }
 
     public record PaperPair(PaperView answer, PaperView blank) {}

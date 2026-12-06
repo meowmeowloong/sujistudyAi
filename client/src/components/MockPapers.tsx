@@ -1,11 +1,20 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Circle, CircleCheck, CircleX, ClipboardPlus, PenLine, Send } from 'lucide-react';
-import { ApiError, generatePaper, getDiagnosis, getPapers, submitAttempt } from '../api';
-import type { Diagnosis, DiagnosisQuestion, MockQuestion, PaperPair } from '../api';
+import { ApiError, getDiagnosis, getPaperGeneration, getPapers, startPaperGeneration, submitAttempt } from '../api';
+import type { Diagnosis, DiagnosisQuestion, MockQuestion, PaperJobView, PaperPair } from '../api';
 import { errorMessage, evTypeLabel, formatOptions, requestFailure } from '../lib/formatters';
 import RichText from './RichText';
 import { useToast } from './Toast';
 import { RequestNotice, Skeleton } from './Ui';
+
+const PAPER_POLL_INTERVAL_MS = 1500;
+const paperStages: Record<PaperJobView['stage'], string> = {
+  PREPARING: '准备中',
+  SELECTING: '筛选考点',
+  GENERATING: '生成题目',
+  SAVING: '保存试卷',
+  DONE: '已完成',
+};
 
 const questionStates = {
   unanswered: { label: '未答', icon: Circle },
@@ -142,6 +151,19 @@ function MockQuestionCard({ id, question, blank, answer, submitting, result, ref
   </article>;
 }
 
+function PaperProgress({ progress }: { progress: PaperJobView }) {
+  const { stage, percent, elapsedMs, estimatedMs } = progress;
+  const elapsed = Math.max(0, Math.round(elapsedMs / 1000));
+  const remaining = Math.max(0, Math.ceil((estimatedMs - elapsedMs) / 1000));
+  return <div className="paper-progress">
+    <strong>{paperStages[stage]} · {percent}%</strong>
+    <progress className="paper-progress-meter" max={100} value={percent} aria-label="模拟卷生成进度" />
+    <p role="status">已用 {elapsed} 秒 · {elapsedMs >= estimatedMs
+      ? '已超出预计时间，仍在生成'
+      : `预计还需 ${remaining} 秒`}</p>
+  </div>;
+}
+
 export default function MockPapers({ id, runId, active, onOpenSettings, onGenerationSettled }: {
   id?: string;
   runId: string;
@@ -154,6 +176,8 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
   const [variant, setVariant] = useState<keyof PaperPair>('answer');
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [progress, setProgress] = useState<PaperJobView | null>(null);
   const [loadError, setLoadError] = useState('');
   const [generateError, setGenerateError] = useState<ReturnType<typeof requestFailure> | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
@@ -236,25 +260,70 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
     setJumpQuestionId(null);
   }, [active, blank, jumpQuestionId]);
 
+  useEffect(() => {
+    if (!active || !jobId) return;
+    const currentJobId = jobId;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+
+    async function poll() {
+      try {
+        const result = await getPaperGeneration(runId, currentJobId, signal);
+        if (signal.aborted) return;
+        setProgress(result);
+        if (result.status === 'RUNNING') {
+          timer = window.setTimeout(poll, PAPER_POLL_INTERVAL_MS);
+          return;
+        }
+        if (result.status === 'FAILED' || !result.papers) {
+          throw new ApiError(result.error ?? '生成失败', 500);
+        }
+
+        storeAttemptReceipt(runId, null);
+        draftChanged.current = false;
+        setPapers(result.papers);
+        setVariant('answer');
+        setAnswers({});
+        setGradedPaper(null);
+        setWrongOnly(false);
+        setSubmitError(null);
+        toast('模拟卷已生成。', 'success');
+      } catch (cause) {
+        if (signal.aborted) return;
+        const error = cause instanceof ApiError && cause.status === 404
+          ? new ApiError('生成任务已失效，请重新生成', 404)
+          : cause;
+        setGenerateError(requestFailure(error));
+      }
+
+      setJobId(null);
+      setProgress(null);
+      setGenerating(false);
+      onGenerationSettled();
+    }
+
+    timer = window.setTimeout(poll, PAPER_POLL_INTERVAL_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [active, jobId, onGenerationSettled, runId, toast]);
+
   async function generate() {
-    if (loading || generating || submitting) return;
+    if (!active || loading || generating || submitting) return;
     setGenerating(true);
     setGenerateError(null);
     setLoadError('');
     try {
-      const result = await generatePaper(runId, description.trim() || null);
-      storeAttemptReceipt(runId, null);
-      draftChanged.current = false;
-      setPapers(result);
-      setVariant('answer');
-      setAnswers({});
-      setGradedPaper(null);
-      setWrongOnly(false);
-      setSubmitError(null);
-      toast('模拟卷已生成。', 'success');
+      const start = await startPaperGeneration(runId, description.trim() || null);
+      setProgress({
+        status: 'RUNNING', stage: 'PREPARING', percent: 5, elapsedMs: 0,
+        estimatedMs: start.estimatedMs, error: null, papers: null,
+      });
+      setJobId(start.jobId);
     } catch (cause) {
       setGenerateError(requestFailure(cause));
-    } finally {
       setGenerating(false);
       onGenerationSettled();
     }
@@ -317,12 +386,11 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
         <button type="submit" className="primary" disabled={loading || generating || submitting}>
           <ClipboardPlus aria-hidden="true" size={17} />生成模拟卷
         </button>
-        {generating && paper ? <span className="muted" role="status">正在生成模拟卷…</span>
-          : !generating && !description.trim() && <span className="muted">将按默认模板出题</span>}
+        {!generating && !description.trim() && <span className="muted">将按默认模板出题</span>}
       </div>
     </form>
     {loading && <Skeleton label="正在加载模拟卷…" />}
-    {generating && !paper && <Skeleton label="正在生成模拟卷…" />}
+    {generating && progress && <PaperProgress progress={progress} />}
     {generateError && <RequestNotice failure={generateError} onOpenSettings={onOpenSettings} />}
     {loadError === '尚未生成模拟卷' ? <p className="muted">还没有模拟卷。</p>
       : loadError && <p className="error" role="alert">{loadError}</p>}

@@ -24,9 +24,12 @@ import com.sujistudy.mapper.PackQuickRefMapper;
 import com.sujistudy.mapper.PointSupplementMapper;
 import com.sujistudy.supplement.SupplementView;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -203,6 +206,35 @@ public class PackService {
         }
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<NoteSummary> listNotes(Long userId) {
+        List<Pack> packs = packMapper.selectList(Wrappers.<Pack>lambdaQuery()
+                .select(Pack::getId, Pack::getRunId, Pack::getTitle, Pack::getCreatedAt)
+                .apply("run_id IN (SELECT run_id FROM harness_run WHERE user_id = {0})", userId)
+                .orderByDesc(Pack::getCreatedAt, Pack::getId)
+                .last("LIMIT 50"));
+        if (packs.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> packIds = packs.stream().map(Pack::getId).toList();
+        List<Map<String, Object>> counts = packPointMapper.selectMaps(Wrappers.<PackPoint>query()
+                .select("pack_id", "COUNT(*) AS point_count")
+                .in("pack_id", packIds)
+                .groupBy("pack_id"));
+        Map<Long, Long> pointCounts = new HashMap<>();
+        for (Map<String, Object> row : counts) {
+            long packId = ((Number) row.get("pack_id")).longValue();
+            long pointCount = ((Number) row.get("point_count")).longValue();
+            pointCounts.put(packId, pointCount);
+        }
+        return packs.stream()
+                .map(pack -> new NoteSummary(pack.getRunId(), pack.getTitle(),
+                        pack.getCreatedAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                        pointCounts.getOrDefault(pack.getId(), 0L)))
+                .toList();
+    }
+
     public PackView getPack(String runId) {
         PackView cached = cache.get(runId);
         if (cached != null) {
@@ -247,6 +279,8 @@ public class PackService {
         cache.put(view);
         return view;
     }
+
+    public record NoteSummary(String runId, String title, String updatedAt, long pointCount) {}
 
     public record PackView(Pack pack, List<PackPointView> points,
                            List<PackQuickRef> quickRefs, List<ContrastView> contrasts,

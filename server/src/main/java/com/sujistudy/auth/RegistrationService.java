@@ -73,7 +73,11 @@ public class RegistrationService {
         String normalized = AuthConfigService.normalize(email);
         boolean valid = current.emailVerifyEnabled() ? AuthConfigService.isValidSmtpEmailSyntax(normalized)
                 : AuthConfigService.isValidEmailSyntax(normalized);
-        if (!valid || !current.allowedEmailDomains().contains(AuthConfigService.emailDomain(normalized))) {
+        if (!valid) {
+            throw new RegistrationException(HttpStatus.BAD_REQUEST, "请输入允许的邮箱");
+        }
+        var domains = current.allowedEmailDomains();
+        if (!domains.isEmpty() && !domains.contains(AuthConfigService.emailDomain(normalized))) {
             throw new RegistrationException(HttpStatus.BAD_REQUEST, "请输入允许的邮箱");
         }
         return normalized;

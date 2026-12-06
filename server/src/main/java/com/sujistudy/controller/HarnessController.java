@@ -8,6 +8,7 @@ import com.sujistudy.redis.RedisLock;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.service.HarnessOrchestrator;
 import com.sujistudy.service.PackService;
+import com.sujistudy.service.PaperGenerationJobService;
 import com.sujistudy.service.PaperService;
 import com.sujistudy.service.QuotaService;
 import org.springframework.http.HttpStatus;
@@ -34,21 +35,29 @@ public class HarnessController {
     private final QuotaService quota;
     private final ChatModelFactory models;
     private final RedisLock redisLock;
+    private final PaperGenerationJobService paperJobs;
 
     public HarnessController(HarnessOrchestrator orchestrator, PackService packService, PaperService paperService,
-                             QuotaService quota, ChatModelFactory models, RedisLock redisLock) {
+                             QuotaService quota, ChatModelFactory models, RedisLock redisLock,
+                             PaperGenerationJobService paperJobs) {
         this.orchestrator = orchestrator;
         this.packService = packService;
         this.paperService = paperService;
         this.quota = quota;
         this.models = models;
         this.redisLock = redisLock;
+        this.paperJobs = paperJobs;
     }
 
     @PostMapping("/runs")
     public StartResult start(@RequestBody StartRunRequest request) {
         return orchestrator.enqueue(request.materialIds(), request.forceFailBatch(), request.forceFailRole(),
                 UserContext.require());
+    }
+
+    @GetMapping("/runs")
+    public List<PackService.NoteSummary> listNotes() {
+        return packService.listNotes(UserContext.require());
     }
 
     @GetMapping("/runs/{runId}")
@@ -82,6 +91,27 @@ public class HarnessController {
     public PaperService.PaperPair getPapers(@PathVariable("runId") String runId) {
         orchestrator.requireOwnedRun(runId, UserContext.require());
         return paperService.latest(runId);
+    }
+
+    @PostMapping("/runs/{runId}/papers/jobs")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public PaperGenerationJobService.StartResult startPaperGeneration(@PathVariable("runId") String runId,
+                                                                      @RequestBody PaperRequest request) {
+        Long userId = UserContext.require();
+        var run = orchestrator.requireOwnedRun(runId, userId);
+        if (!"DONE".equals(run.getStatus())) {
+            throw new IllegalArgumentException("尚未生成复习笔记");
+        }
+        boolean ownKeyRequired = quota.admit(userId).ownKeyRequired();
+        return paperJobs.start(run.getRunId(), userId, ownKeyRequired, request.description());
+    }
+
+    @GetMapping("/runs/{runId}/papers/jobs/{jobId}")
+    public PaperGenerationJobService.JobView getPaperGeneration(@PathVariable("runId") String runId,
+                                                                 @PathVariable("jobId") String jobId) {
+        Long userId = UserContext.require();
+        var run = orchestrator.requireOwnedRun(runId, userId);
+        return paperJobs.get(run.getRunId(), userId, jobId);
     }
 
     @ExceptionHandler(MaterialNotFoundException.class)

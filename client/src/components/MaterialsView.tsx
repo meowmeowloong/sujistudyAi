@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Check, ChevronDown, ChevronsUpDown, CircleAlert, FileQuestion, Layers, ListVideo, LoaderCircle, RotateCw, Search, Sparkles, Trash2 } from 'lucide-react';
+import { FileQuestion, RotateCw, Search, Sparkles } from 'lucide-react';
 import { deleteMaterial, getMaterial, listQuestions, prepareMaterial } from '../api';
 import type { Material, MaterialType, Question } from '../api';
-import { errorMessage, groupBy, materialIcon } from '../lib/formatters';
+import { errorMessage, formatTime, groupBy, materialIcon } from '../lib/formatters';
 import { materialTypes, stageLabels } from '../lib/materials';
 import MaterialUpload from '../MaterialUpload';
 import RichText from './RichText';
@@ -16,9 +16,12 @@ type Props = {
   loading: boolean;
   loadError: string;
   onRefresh: () => void;
+  onCountChange?: (count: number) => void;
   onGenerate: (ids: number[]) => void;
   busy: boolean;
   active: boolean;
+  onPreviewMaterial: (material: Material, trigger: HTMLButtonElement) => void;
+  onFilterChange: () => void;
   onOpenSummary: (material: Material, trigger: HTMLButtonElement) => void;
   onMaterialDeleted: (materialId: number) => void;
   isMaterialDeleted: (materialId: number) => boolean;
@@ -31,23 +34,52 @@ type RetryState = { pending: boolean; error?: string };
 type StatusFilter = 'ALL' | 'READY' | 'FAILED';
 type DeleteIntent = { kind: 'single'; material: Material } | { kind: 'failed' };
 
+const groupLabels = ['视频', '讲义', '真题与练习'] as const;
+const groupByType: Record<MaterialType, (typeof groupLabels)[number]> = {
+  VIDEO: '视频',
+  LECTURE_PDF: '讲义',
+  SLIDE: '讲义',
+  QUIZ: '真题与练习',
+  ASSIGNMENT: '真题与练习',
+  PAST_EXAM: '真题与练习',
+};
+const dateFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
 function typeLabel(type: string) {
-  return materialTypes[type as MaterialType]?.label ?? type;
+  return Object.hasOwn(materialTypes, type) ? materialTypes[type as MaterialType].label : type;
+}
+
+function groupLabel(type: string) {
+  return Object.hasOwn(groupByType, type) ? groupByType[type as MaterialType] : '讲义';
+}
+
+function MaterialMetadata({ material }: { material: Material }) {
+  const { materialType, durationSec, pageCount, createdAt } = material;
+  const date = createdAt ? new Date(createdAt) : null;
+  const size = materialType === 'VIDEO'
+    ? (durationSec && durationSec > 0 ? formatTime(durationSec * 1000) : null)
+    : (pageCount && pageCount > 0 ? `${pageCount} 页` : null);
+  return <p className="material-metadata muted">
+    {typeLabel(materialType)}{size && ` · ${size}`}
+    {date && !Number.isNaN(date.getTime()) && <> · <time dateTime={createdAt ?? undefined}>{dateFormat.format(date)}</time></>}
+  </p>;
 }
 
 function MaterialStatus({ material }: { material: Material }) {
   switch (material.status) {
     case 'READY':
-      return <span className="badge badge-done"><Check size={13} aria-hidden="true" />预处理完成</span>;
+      return <span className="material-status" data-status="ready">已就绪</span>;
     case 'FAILED':
-      return <span className="badge badge-failed"><CircleAlert size={13} aria-hidden="true" />预处理失败</span>;
+      return <span className="material-status" data-status="failed">预处理失败</span>;
     case 'PROCESSING':
-      return <span className="badge badge-active" role="status">
-        <LoaderCircle size={13} aria-hidden="true" />
-        {material.preprocessStage ? stageLabels[material.preprocessStage] ?? '正在预处理' : '正在排队'}
+      return <span className="material-status" data-status="processing" role="status">
+        {material.preprocessStage === 'FRAMES' ? '关键帧识别'
+          : material.preprocessStage ? stageLabels[material.preprocessStage] ?? '正在预处理' : '排队中'}
       </span>;
     default:
-      return <span className="badge">{material.status === 'CREATED' ? '未完成上传' : '待处理'}</span>;
+      return <span className="material-status">{material.status === 'CREATED' ? '未完成上传' : '待处理'}</span>;
   }
 }
 
@@ -75,14 +107,13 @@ function MaterialExamples({ materialId }: { materialId: number }) {
 }
 
 export default function MaterialsView({
-  userId, materials, loading, loadError, onRefresh, onGenerate, busy, active, onOpenSummary, onMaterialDeleted, isMaterialDeleted,
-  history, generation,
+  userId, materials, loading, loadError, onRefresh, onCountChange, onGenerate, busy, active,
+  onPreviewMaterial, onFilterChange, onOpenSummary, onMaterialDeleted, isMaterialDeleted, history, generation,
 }: Props) {
   const id = useId();
   const toast = useToast();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
-  const [expanded, setExpanded] = useState(() => new Set<string>());
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [examplesId, setExamplesId] = useState<number | null>(null);
   const [receipts, setReceipts] = useState<Map<number, MaterialReceipt>>(() => new Map());
@@ -95,8 +126,6 @@ export default function MaterialsView({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const retryRequests = useRef(new Map<number, AbortController>());
-  const knownMaterialIds = useRef<Set<number> | null>(null);
-  const previousFilter = useRef({ keyword: '', statusFilter, visibleTypes: new Set<string>() });
   const serverSnapshot = useRef(materials);
   serverSnapshot.current = materials;
 
@@ -128,7 +157,13 @@ export default function MaterialsView({
     return [...byId.values()];
   }, [materials, receipts]);
 
-  const processing = currentMaterials.some(({ status }) => status === 'PROCESSING');
+  const materialCount = currentMaterials.length;
+  useEffect(() => {
+    onCountChange?.(materialCount);
+  }, [materialCount, onCountChange]);
+
+  const processingCount = currentMaterials.filter(({ status }) => status === 'PROCESSING').length;
+  const processing = processingCount > 0;
   useEffect(() => {
     if (!processing || loading) return;
     const timer = window.setInterval(onRefresh, loadError ? 10_000 : 3000);
@@ -143,56 +178,16 @@ export default function MaterialsView({
     return true;
   }, [isMaterialDeleted, onRefresh]);
 
-  const expandGroups = useCallback((types: Iterable<string>) => {
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      for (const type of types) next.add(type);
-      return next.size === previous.size ? previous : next;
-    });
-  }, []);
-
-  useEffect(() => {
-    const known = knownMaterialIds.current;
-    if (!known) {
-      if (!loading && !loadError) knownMaterialIds.current = new Set(materials.map(({ id }) => id));
-      return;
-    }
-    const newTypes = new Set<string>();
-    for (const { id, materialType } of materials) {
-      if (!known.has(id)) newTypes.add(materialType);
-      known.add(id);
-    }
-    if (newTypes.size > 0) expandGroups(newTypes);
-  }, [materials, loading, loadError, expandGroups]);
-
-  const receiveUpload = useCallback((material: Material) => {
-    if (!receiveMaterial(material)) return;
-    knownMaterialIds.current?.add(material.id);
-    expandGroups([material.materialType]);
-  }, [expandGroups, receiveMaterial]);
-
   const readyMaterialIds = new Set(currentMaterials.filter(({ status }) => status === 'READY').map(({ id }) => id));
   const selectedReady = [...selected].filter((materialId) => readyMaterialIds.has(materialId));
   const failedMaterials = currentMaterials.filter(({ status }) => status === 'FAILED');
   const keyword = search.trim().toLocaleLowerCase();
-  const groups = useMemo(() => groupBy(currentMaterials, ({ materialType }) => materialType).map(([type, all]) => {
-    const typeMatches = typeLabel(type).toLocaleLowerCase().includes(keyword);
-    const visible = all.filter(({ title, status }) => (statusFilter === 'ALL' || status === statusFilter) &&
-      (typeMatches || title.toLocaleLowerCase().includes(keyword)));
-    return { type, all, visible };
-  }).filter(({ visible }) => visible.length > 0), [currentMaterials, keyword, statusFilter]);
-  const allExpanded = groups.every(({ type }) => expanded.has(type));
-
-  useEffect(() => {
-    const previous = previousFilter.current;
-    const visibleTypes = new Set(groups.map(({ type }) => type));
-    if (keyword || statusFilter === 'FAILED') {
-      const changed = previous.keyword !== keyword || previous.statusFilter !== statusFilter;
-      const newlyVisible = [...visibleTypes].filter((type) => changed || !previous.visibleTypes.has(type));
-      if (newlyVisible.length > 0) expandGroups(newlyVisible);
-    }
-    previousFilter.current = { keyword, statusFilter, visibleTypes };
-  }, [groups, keyword, statusFilter, expandGroups]);
+  const groups = useMemo(() => {
+    const visible = currentMaterials.filter(({ title, materialType, status }) =>
+      (statusFilter === 'ALL' || status === statusFilter) &&
+      [title, typeLabel(materialType), groupLabel(materialType)].some((text) => text.toLocaleLowerCase().includes(keyword)));
+    return new Map(groupBy(visible, ({ materialType }) => groupLabel(materialType)));
+  }, [currentMaterials, keyword, statusFilter]);
 
   const confirmation = active ? deleteIntent : null;
   const deleteTargets = !confirmation ? [] : confirmation.kind === 'failed' ? failedMaterials
@@ -320,127 +315,110 @@ export default function MaterialsView({
   }, [onMaterialDeleted]);
 
   return <div className="materials-view">
-    <div className="materials-intake">
-      <MaterialUpload userId={userId} onUploaded={receiveUpload} onMaterialDeleted={handleMaterialDeleted}
-        materials={currentMaterials} materialsLoaded={!loading && !loadError} isMaterialDeleted={isMaterialDeleted} />
-      {history}
-    </div>
-    <section className="panel controls materials-panel" aria-labelledby={`${id}-heading`}>
-      <h2 id={`${id}-heading`}><Layers aria-hidden="true" />选择材料</h2>
+    <header className="materials-heading">
+      <div className="materials-heading-title glass heading-pill">
+        <h1 id={`${id}-heading`}>材料库</h1>
+        <p className="material-metadata muted">{materialCount} 份材料 · {readyMaterialIds.size} 份已就绪 · {processingCount} 份处理中</p>
+      </div>
+      {failedMaterials.length > 0 && <button type="button" className="material-text-action danger-action" aria-haspopup="dialog"
+        disabled={deletingIds !== null || hasActiveRetry(failedMaterials)}
+        onClick={(event) => openDeletion({ kind: 'failed' }, event.currentTarget)}>一键清理失败项</button>}
+    </header>
+    <MaterialUpload userId={userId} onUploaded={receiveMaterial} onMaterialDeleted={handleMaterialDeleted}
+      materials={currentMaterials} materialsLoaded={!loading && !loadError} isMaterialDeleted={isMaterialDeleted} />
+    <section className="materials-panel" aria-labelledby={`${id}-heading`}>
       <div className="material-toolbar">
-        <label className="material-search">
+        <label className="material-search glass control-pill">
           <Search aria-hidden="true" />
           <input ref={searchInput} type="search" aria-label="搜索材料" placeholder="搜索材料标题或类型" value={search}
-            onChange={(event) => setSearch(event.target.value)} />
+            onChange={(event) => { setSearch(event.target.value); onFilterChange(); }} />
         </label>
-        <button type="button" aria-label="刷新材料" title="刷新材料" disabled={loading} onClick={onRefresh}>
-          <RotateCw aria-hidden="true" />
-        </button>
-      </div>
-      {currentMaterials.length > 0 && <div className="material-toolbar material-toolbar-actions">
-        <select aria-label="材料状态" value={statusFilter}
-          onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
+        {materialCount > 0 && <select className="glass control-pill" aria-label="材料状态" value={statusFilter}
+          onChange={(event) => { setStatusFilter(event.target.value as StatusFilter); onFilterChange(); }}>
           <option value="ALL">全部</option>
           <option value="READY">就绪</option>
           <option value="FAILED">失败</option>
-        </select>
-        <button type="button" disabled={groups.length === 0} onClick={() => {
-          if (allExpanded) setExpanded(new Set());
-          else expandGroups(groups.map(({ type }) => type));
-        }}><ChevronsUpDown aria-hidden="true" />{allExpanded && groups.length > 0 ? '收起全部' : '展开全部'}</button>
-        {failedMaterials.length > 0 && <button type="button" className="danger-action" aria-haspopup="dialog"
-          disabled={deletingIds !== null || hasActiveRetry(failedMaterials)}
-          onClick={(event) => openDeletion({ kind: 'failed' }, event.currentTarget)}>
-          <Trash2 aria-hidden="true" />清理失败（{failedMaterials.length}）
-        </button>}
-      </div>}
+        </select>}
+        <button type="button" className="glass control-pill" aria-label="刷新材料" title="刷新材料" disabled={loading} onClick={onRefresh}>
+          <RotateCw aria-hidden="true" />
+        </button>
+        <span className="glass control-pill material-count" aria-live="polite">
+          {materialCount} 份材料 · {readyMaterialIds.size} 份已就绪
+        </span>
+      </div>
       {deletingIds && !confirmation && <p className="muted" role="status">正在删除材料…</p>}
       {loadError && <p role="alert" className="error">{loadError}</p>}
       {loading && currentMaterials.length === 0 && <Skeleton label="正在加载材料…" />}
       {!loading && !loadError && currentMaterials.length === 0 &&
         <p className="muted">还没有材料，上传后会自动显示。</p>}
-      {currentMaterials.length > 0 && groups.length === 0 && <p role="status" className="muted">没有匹配的材料。</p>}
-      {groups.length > 0 && <div className="materials">
-        {groups.map(({ type, all, visible }) => {
-          const Icon = materialIcon(type);
-          const label = typeLabel(type);
-          const groupId = `${id}-group-${encodeURIComponent(type)}`;
-          const open = expanded.has(type);
-          const readyCount = all.filter(({ status }) => status === 'READY').length;
-          const failedCount = all.filter(({ status }) => status === 'FAILED').length;
-          const selectedCount = all.filter(({ id }) => readyMaterialIds.has(id) && selected.has(id)).length;
+      {materialCount > 0 && groups.size === 0 && <p role="status" className="muted">没有匹配的材料。</p>}
+      {groups.size > 0 && <div className="materials">
+        {groupLabels.map((label, index) => {
+          const visible = groups.get(label);
+          if (!visible) return null;
+          const groupId = `${id}-group-${index}`;
           const readyIds = visible.filter(({ id, status }) => status === 'READY' && !deletingIds?.has(id)).map(({ id }) => id);
           const allSelected = readyIds.length > 0 && readyIds.every((materialId) => selected.has(materialId));
           const toggleLabel = allSelected ? '取消全选' : '全选本组';
-          return <section className="material-group" key={type}>
-            <h3><button type="button" className="material-group-toggle" aria-expanded={open} aria-controls={groupId}
-              onClick={() => setExpanded((previous) => {
-                const next = new Set(previous);
-                if (open) next.delete(type);
-                else next.add(type);
-                return next;
-              })}>
-              <span className="material-group-label"><Icon aria-hidden="true" /><span>{label}</span>
-                <span className="muted">{all.length} 份</span></span>
-              <span className="material-group-counts">
-                <span className={`badge${readyCount ? ' badge-done' : ''}`}>就绪 {readyCount}</span>
-                <span className={`badge${failedCount ? ' badge-failed' : ''}`}>失败 {failedCount}</span>
-                <span className={`badge${selectedCount ? ' badge-active' : ''}`}>已选 {selectedCount}</span>
-              </span>
-              <ChevronDown aria-hidden="true" />
-            </button></h3>
-            <div className="material-group-body" id={groupId} hidden={!open}>
-              {open && <>
-                <div className="material-group-actions">
-                  <button type="button" disabled={readyIds.length === 0} aria-label={`${toggleLabel}：${label}`}
-                    onClick={() => select(readyIds, !allSelected)}>{toggleLabel}</button>
-                </div>
-                {visible.map((material) => {
-                  const ready = material.status === 'READY';
-                  const failed = material.status === 'FAILED';
-                  const hasExamples = ready && (type === 'LECTURE_PDF' || type === 'SLIDE');
-                  const examplesOpen = examplesId === material.id;
-                  const examplesRegionId = `${id}-examples-${material.id}`;
-                  const retryState = retryStates[material.id];
-                  const pendingDelete = deletingIds?.has(material.id);
-                  return <div className="material-details" key={material.id}>
-                    <div className="material">
+          return <section className="material-group" key={label} aria-labelledby={groupId}>
+            <header className="material-group-heading">
+              <h2 id={groupId}>{label}</h2>
+              <button type="button" className="material-text-action" disabled={readyIds.length === 0}
+                aria-label={`${toggleLabel}：${label}`} onClick={() => select(readyIds, !allSelected)}>{toggleLabel}</button>
+            </header>
+            <ul className="material-list" role="list">
+              {visible.map((material) => {
+                const { materialType: type, title, status } = material;
+                const ready = status === 'READY';
+                const failed = status === 'FAILED';
+                const hasExamples = ready && (type === 'LECTURE_PDF' || type === 'SLIDE');
+                const canPreview = ready && (type === 'VIDEO' || (material.pageCount ?? 0) > 0);
+                const examplesOpen = examplesId === material.id;
+                const examplesRegionId = `${id}-examples-${material.id}`;
+                const retryState = retryStates[material.id];
+                const pendingDelete = deletingIds?.has(material.id);
+                const Icon = materialIcon(type);
+                return <li className="material-details" key={material.id}>
+                  <div className="material">
+                    <Icon className="material-icon" aria-hidden="true" />
+                    <div className="material-main">
                       <label className="material-choice">
                         <input type="checkbox" checked={ready && selected.has(material.id)} disabled={!ready || pendingDelete}
                           onChange={(event) => select([material.id], event.target.checked)} />
-                        <span>{material.title}</span>
+                        <span>{title}</span>
                       </label>
-                      <MaterialStatus material={material} />
-                      <div className="material-actions">
-                        {type === 'VIDEO' && <button type="button" aria-haspopup="dialog" aria-label={`视频总结：${material.title}`}
-                          disabled={!ready} onClick={(event) => onOpenSummary(material, event.currentTarget)}>
-                          <ListVideo aria-hidden="true" />总结
-                        </button>}
-                        {hasExamples && <button type="button" aria-controls={examplesRegionId} aria-expanded={examplesOpen}
-                          aria-label={`例题：${material.title}`} onClick={() => setExamplesId(examplesOpen ? null : material.id)}>
-                          <FileQuestion aria-hidden="true" />例题
-                        </button>}
-                        {failed && <button type="button" disabled={retryState?.pending || pendingDelete}
-                          aria-label={`${retryState?.pending ? '正在重试预处理' : '重试预处理'}：${material.title}`}
-                          onClick={() => void retry(material.id)}>
-                          <RotateCw aria-hidden="true" />{retryState?.pending ? '正在重试…' : '重试预处理'}
-                        </button>}
-                        <button type="button" className="danger-action" aria-haspopup="dialog" aria-label={`删除：${material.title}`}
-                          disabled={deletingIds !== null || retryState?.pending}
-                          onClick={(event) => openDeletion({ kind: 'single', material }, event.currentTarget)}>
-                          <Trash2 aria-hidden="true" />删除
-                        </button>
-                      </div>
+                      <MaterialMetadata material={material} />
                     </div>
-                    {failed && material.preprocessError && <p className="error">{material.preprocessError}</p>}
-                    {failed && retryState?.error && <p role="alert" className="error">{retryState.error}</p>}
-                    {hasExamples && <div className="material-examples" id={examplesRegionId} hidden={!examplesOpen}>
-                      {examplesOpen && <MaterialExamples materialId={material.id} />}
-                    </div>}
-                  </div>;
-                })}
-              </>}
-            </div>
+                    <MaterialStatus material={material} />
+                    <div className="material-actions">
+                      {canPreview && <button type="button" className="material-text-action action-pill" aria-label={`预览：${title}`}
+                        onClick={(event) => onPreviewMaterial(material, event.currentTarget)}>预览</button>}
+                      {type === 'VIDEO' && <button type="button" className="material-text-action action-pill" aria-haspopup="dialog"
+                        aria-label={`视频总结：${title}`} disabled={!ready}
+                        onClick={(event) => onOpenSummary(material, event.currentTarget)}>查看总结</button>}
+                      {hasExamples && <button type="button" className="material-text-action action-pill" aria-controls={examplesRegionId}
+                        aria-expanded={examplesOpen} aria-label={`例题：${title}`}
+                        onClick={() => setExamplesId(examplesOpen ? null : material.id)}>
+                        <FileQuestion aria-hidden="true" />例题
+                      </button>}
+                      {failed && <button type="button" className="material-text-action action-pill" disabled={retryState?.pending || pendingDelete}
+                        aria-label={`${retryState?.pending ? '正在重试预处理' : '重试预处理'}：${title}`}
+                        onClick={() => void retry(material.id)}>{retryState?.pending ? '正在重试…' : '重试预处理'}</button>}
+                      <button type="button" className="material-text-action action-pill danger-action" aria-haspopup="dialog" aria-label={`删除：${title}`}
+                        disabled={deletingIds !== null || retryState?.pending}
+                        onClick={(event) => openDeletion({ kind: 'single', material }, event.currentTarget)}>删除</button>
+                    </div>
+                    {(ready || status === 'PROCESSING') && <progress className="material-progress" max={100}
+                      value={ready ? 100 : undefined} aria-hidden="true" />}
+                  </div>
+                  {failed && material.preprocessError && <p className="error">{material.preprocessError}</p>}
+                  {failed && retryState?.error && <p role="alert" className="error">{retryState.error}</p>}
+                  {hasExamples && <div className="material-examples" id={examplesRegionId} hidden={!examplesOpen}>
+                    {examplesOpen && <MaterialExamples materialId={material.id} />}
+                  </div>}
+                </li>;
+              })}
+            </ul>
           </section>;
         })}
       </div>}
@@ -467,5 +445,6 @@ export default function MaterialsView({
         </div>
       </dialog>}
     </section>
+    {history}
   </div>;
 }

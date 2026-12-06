@@ -104,6 +104,7 @@ export default function MaterialUpload({
   isMaterialDeleted?: (materialId: number) => boolean;
 }) {
   const inputId = useId();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<UploadItem[]>([]);
   const [interrupted, setInterrupted] = useState<InterruptedUpload[]>([]);
   const nextId = useRef(0);
@@ -496,47 +497,65 @@ export default function MaterialUpload({
     }
   }
 
-  return <section className="panel upload-panel" aria-labelledby={`${inputId}-heading`}>
-    <h2 id={`${inputId}-heading`}><CloudUpload aria-hidden="true" />上传材料</h2>
-    <form className="upload-form" onSubmit={(event) => {
+  return <section className="upload-panel" aria-labelledby={`${inputId}-heading`}>
+    <div className={`upload-dropzone${dragging && !locked ? ' is-dragging' : ''}`}
+      onDragEnter={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        dragDepth.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = locked ? 'none' : 'copy';
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDragging(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        if (!locked) addFiles(Array.from(event.dataTransfer.files));
+      }}>
+      <div className="upload-dropzone-fields">
+        <span className="upload-dropzone-icon"><CloudUpload aria-hidden="true" /></span>
+        <div>
+          <h2 id={`${inputId}-heading`}>拖入文件即可上传</h2>
+          <p id={`${inputId}-help`} className="muted">支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片和 ZIP。</p>
+        </div>
+        <button type="button" className="primary" disabled={locked} aria-describedby={`${inputId}-help`}
+          onClick={() => fileInput.current?.click()}>选择文件</button>
+        <input ref={fileInput} hidden type="file" multiple disabled={locked} aria-label="选择文件" onChange={(event) => {
+          if (event.target.files) addFiles(Array.from(event.target.files));
+          event.target.value = '';
+        }} />
+      </div>
+      {deployMode === 'local' && <div className="upload-ilearn">
+        <div className="upload-ilearn-heading">
+          <h3><GraduationCap aria-hidden="true" />从学在吉大导入</h3>
+          {ilearnSession?.connected
+            ? <span className="badge badge-done">
+              已连接{ilearnSession.studentName || ilearnSession.studentNo
+                ? ` · ${ilearnSession.studentName || ilearnSession.studentNo}` : ''}
+            </span>
+            : <span className="badge">未连接</span>}
+        </div>
+        <p className="muted">登录吉大统一身份认证，按课程勾选导入课堂录播与平台字幕。</p>
+        <button type="button" aria-haspopup="dialog" disabled={locked}
+          onClick={(event) => setIlearnTrigger(event.currentTarget)}>
+          <GraduationCap aria-hidden="true" />打开学在吉大导入
+        </button>
+      </div>}
+    </div>
+
+    {items.length > 0 && <form className="upload-form" onSubmit={(event) => {
       event.preventDefault();
       void startUploads(queued);
     }}>
-      <div className={`upload-dropzone${dragging && !locked ? ' is-dragging' : ''}`}
-        onDragEnter={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return;
-          event.preventDefault();
-          dragDepth.current += 1;
-          setDragging(true);
-        }}
-        onDragOver={(event) => {
-          if (!event.dataTransfer.types.includes('Files')) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = locked ? 'none' : 'copy';
-        }}
-        onDragLeave={() => {
-          dragDepth.current = Math.max(0, dragDepth.current - 1);
-          if (!dragDepth.current) setDragging(false);
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          dragDepth.current = 0;
-          setDragging(false);
-          if (!locked) addFiles(Array.from(event.dataTransfer.files));
-        }}>
-        <label htmlFor={inputId}>
-          <Upload aria-hidden="true" />
-          <strong id={`${inputId}-label`}>选择文件</strong>
-          <span id={`${inputId}-help`} className="muted">也可拖放文件，支持多选</span>
-        </label>
-        <input id={inputId} type="file" multiple disabled={locked} aria-labelledby={`${inputId}-label`}
-          aria-describedby={`${inputId}-help`} onChange={(event) => {
-            if (event.target.files) addFiles(Array.from(event.target.files));
-            event.target.value = '';
-          }} />
-      </div>
-
-      {!!items.length && <ol className="upload-queue" aria-label="上传队列" role="list">
+      <ol className="upload-queue" aria-label="上传队列" role="list">
         {items.map((item) => {
           const fieldId = `${inputId}-${item.id}`;
           const material = item.material ? materialsById.get(item.material.id) : undefined;
@@ -584,13 +603,13 @@ export default function MaterialUpload({
             </p>}
           </li>;
         })}
-      </ol>}
+      </ol>
       {(queued.length > 0 || uploading) && <div className="upload-actions">
         <button type="submit" className="primary" disabled={locked}>
           <Upload aria-hidden="true" />{uploading ? '正在上传…' : `上传 ${queued.length} 个文件`}
         </button>
       </div>}
-    </form>
+    </form>}
 
     {interrupted.length > 0 && <section className="upload-interrupted" aria-label="中断的上传任务">
       <h3>未完成的上传任务</h3>
@@ -635,23 +654,6 @@ export default function MaterialUpload({
     </section>}
 
     {deployMode === 'local' && <>
-      <div className="upload-ilearn">
-        <div className="upload-ilearn-heading">
-          <h3><GraduationCap aria-hidden="true" />从学在吉大导入</h3>
-          {ilearnSession?.connected
-            ? <span className="badge badge-done">
-              已连接{ilearnSession.studentName || ilearnSession.studentNo
-                ? ` · ${ilearnSession.studentName || ilearnSession.studentNo}` : ''}
-            </span>
-            : <span className="badge">未连接</span>}
-        </div>
-        <p className="muted">登录吉大统一身份认证，按课程勾选导入课堂录播与平台字幕。</p>
-        <button type="button" aria-haspopup="dialog" disabled={locked}
-          onClick={(event) => setIlearnTrigger(event.currentTarget)}>
-          <GraduationCap aria-hidden="true" />打开学在吉大导入
-        </button>
-      </div>
-
       <details className="upload-import">
         <summary><Link aria-hidden="true" />通过视频链接直接导入</summary>
         <form className="upload-form" onSubmit={(event) => void importVideo(event)}>

@@ -7,7 +7,9 @@ import { useVideoPreview } from '../lib/useMaterialPreview';
 import MaterialPagePreview from './MaterialPagePreview';
 import RichText from './RichText';
 
-export type PreviewSelection = { kind: 'evidence'; evidence: PackEvidence; title?: string | null; pointName?: string };
+export type PreviewSelection =
+  | { kind: 'evidence'; evidence: PackEvidence; title?: string | null; pointName?: string }
+  | { kind: 'material'; material: Material };
 type OpenSummary = (material: Material, trigger: HTMLButtonElement) => void;
 
 function QuestionPreview({ materialId, number, snippet, title }: {
@@ -58,18 +60,23 @@ function QuestionPreview({ materialId, number, snippet, title }: {
   </>;
 }
 
-function VideoEvidencePreview({ materialId, start, end, title, snippet, onSummary }: {
+function VideoPreview({ materialId, start, end, title, snippet, onSummary }: {
   materialId: number;
   start?: number;
   end?: number;
   title: string;
-  snippet: string | null;
+  snippet?: string | null;
   onSummary: (trigger: HTMLButtonElement) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [currentMs, setCurrentMs] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
   const preview = useVideoPreview(materialId);
+
+  useLayoutEffect(() => {
+    const video = videoRef.current;
+    return () => { if (video && !video.paused) video.pause(); };
+  }, []);
 
   function seek(ms: number, play: boolean) {
     const video = videoRef.current;
@@ -135,7 +142,7 @@ function EvidencePreview({ evidence, title, onVideoSummary }: {
   }
   if (materialId && kind === 'video') {
     const videoTitle = title ?? `材料 ${materialId} · 视频`;
-    return <VideoEvidencePreview materialId={materialId} start={locatorNumber(locator.startMs)}
+    return <VideoPreview materialId={materialId} start={locatorNumber(locator.startMs)}
       end={locatorNumber(locator.endMs)} title={videoTitle} snippet={evidence.snippet}
       onSummary={(trigger) => onVideoSummary({ id: materialId, title: videoTitle, materialType: 'VIDEO' }, trigger)} />;
   }
@@ -145,14 +152,23 @@ function EvidencePreview({ evidence, title, onVideoSummary }: {
   </>;
 }
 
+function MaterialPreview({ material, onOpenSummary }: { material: Material; onOpenSummary: OpenSummary }) {
+  if (material.materialType === 'VIDEO') {
+    return <VideoPreview materialId={material.id} title={material.title}
+      onSummary={(trigger) => onOpenSummary(material, trigger)} />;
+  }
+  return <MaterialPagePreview materialId={material.id} initialPage={1} title={material.title} />;
+}
+
 export default function PreviewPanel({ selection, onClose, onOpenSummary }: {
   selection: PreviewSelection;
   onClose: () => void;
   onOpenSummary: OpenSummary;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const selectionKey = JSON.stringify([selection.evidence.id, selection.evidence.evType, selection.evidence.locatorJson,
-    selection.title, selection.pointName]);
+  const selectionKey = selection.kind === 'material' ? `material-${selection.material.id}`
+    : JSON.stringify([selection.evidence.id, selection.evidence.evType, selection.evidence.locatorJson,
+      selection.title, selection.pointName]);
 
   useLayoutEffect(() => {
     if (window.matchMedia?.('(min-width: 65rem)').matches) {
@@ -164,13 +180,14 @@ export default function PreviewPanel({ selection, onClose, onOpenSummary }: {
 
   return <aside className="panel preview" id="preview-panel" aria-labelledby="preview-heading">
     <header className="preview-header">
-      <h2 id="preview-heading" ref={heading} tabIndex={-1}>出处预览</h2>
+      <h2 id="preview-heading" ref={heading} tabIndex={-1}>{selection.kind === 'material' ? '材料预览' : '出处预览'}</h2>
       <button type="button" aria-label="关闭预览" title="关闭预览" onClick={onClose}>
         <X aria-hidden="true" />
       </button>
     </header>
-    {selection.pointName && <p className="muted">{selection.pointName}</p>}
-    <EvidencePreview key={selectionKey} evidence={selection.evidence} title={selection.title}
-      onVideoSummary={onOpenSummary} />
+    {selection.kind === 'material' ? <MaterialPreview key={selectionKey} material={selection.material} onOpenSummary={onOpenSummary} /> : <>
+      {selection.pointName && <p className="muted">{selection.pointName}</p>}
+      <EvidencePreview key={selectionKey} evidence={selection.evidence} title={selection.title} onVideoSummary={onOpenSummary} />
+    </>}
   </aside>;
 }

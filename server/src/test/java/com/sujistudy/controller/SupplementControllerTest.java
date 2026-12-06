@@ -23,6 +23,7 @@ import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.service.HarnessOrchestrator;
 import com.sujistudy.service.PackCache;
 import com.sujistudy.service.PackService;
+import com.sujistudy.service.PaperGenerationJobService;
 import com.sujistudy.service.PaperService;
 import com.sujistudy.service.QuotaService;
 import com.sujistudy.supplement.SearchProvider;
@@ -135,7 +136,7 @@ class SupplementControllerTest {
                 supplements, cache);
         mvc = MockMvcBuilders.standaloneSetup(new SupplementController(service),
                         new HarnessController(orchestrator, packService, mock(PaperService.class), quota, models,
-                                mock(RedisLock.class)))
+                                mock(RedisLock.class), mock(PaperGenerationJobService.class)))
                 .setControllerAdvice(new QuotaExceptionHandler())
                 .build();
     }
