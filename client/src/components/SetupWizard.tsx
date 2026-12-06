@@ -66,7 +66,7 @@ export default function SetupWizard({
     initialStatus?.registrationMode ?? 'jlu-email',
   );
   const [allowedDomainsText, setAllowedDomainsText] = useState(
-    initialStatus?.allowedEmailDomains?.length ? initialStatus.allowedEmailDomains.join(', ') : 'jlu.edu.cn',
+    initialStatus?.allowedEmailDomains?.length ? initialStatus.allowedEmailDomains.join(', ') : '',
   );
   const [defaultDailyQuota, setDefaultDailyQuota] = useState(
     String(initialStatus?.defaultDailyQuota ?? 20),
@@ -460,7 +460,7 @@ export default function SetupWizard({
                     setError('');
                   }}
                 >
-                  <option value="jlu-email">高校邮箱白名单注册</option>
+                  <option value="jlu-email">邮箱注册（邮件验证码）</option>
                   <option value="open">开放注册（用户名注册）</option>
                   <option value="off">关闭注册（仅管理员新建用户）</option>
                 </select>

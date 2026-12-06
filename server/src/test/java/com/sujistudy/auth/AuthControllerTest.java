@@ -280,8 +280,8 @@ class AuthControllerTest {
     }
 
     @Test
-    void cloudRejectsUsernameAndNonJluEmailRegistration() throws Exception {
-        var cloud = mvcFor(new AuthConfigService("cloud", "open", "jlu.edu.cn", "on"));
+    void cloudEmailRegistrationRejectsUsernameAndNonJluEmailRegistration() throws Exception {
+        var cloud = mvcFor(new AuthConfigService("cloud", "jlu-email", "jlu.edu.cn", "on"));
 
         cloud.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -299,7 +299,7 @@ class AuthControllerTest {
 
     @Test
     void cloudAcceptsJluEmailRegistrationAndEmailLogin() throws Exception {
-        var cloud = mvcFor(new AuthConfigService("cloud", "open", "jlu.edu.cn", "on"));
+        var cloud = mvcFor(new AuthConfigService("cloud", "jlu-email", "jlu.edu.cn", "on"));
 
         cloud.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)

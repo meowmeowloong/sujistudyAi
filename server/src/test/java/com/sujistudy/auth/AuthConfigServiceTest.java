@@ -20,12 +20,12 @@ class AuthConfigServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"off", "open"})
-    void cloudAlwaysUsesEmailRegistration(String mode) {
+    @ValueSource(strings = {"off", "open", "jlu-email"})
+    void cloudRespectsConfiguredRegistrationMode(String mode) {
         var service = new AuthConfigService("cloud", mode, "jlu.edu.cn", "on");
 
-        assertEquals("jlu-email", service.config().registrationMode());
-        assertTrue(service.registrationEnabled());
+        assertEquals(mode, service.config().registrationMode());
+        assertEquals(service.registrationEnabled(), !"off".equals(mode));
     }
 
     @Test
@@ -37,7 +37,7 @@ class AuthConfigServiceTest {
         assertTrue(registrationOff.config().accountManagementEnabled());
         assertFalse(managementOff.registrationEnabled());
         assertFalse(managementOff.config().accountManagementEnabled());
-        assertEquals("jlu-email", managementOff.config().registrationMode());
+        assertEquals("open", managementOff.config().registrationMode());
     }
 
     @Test
@@ -52,6 +52,24 @@ class AuthConfigServiceTest {
         assertFalse(service.allowsEmail("student@jlu.edu.cn.example"));
         assertFalse(service.allowsEmail("student@@jlu.edu.cn"));
         assertFalse(service.allowsEmail("stu dent@jlu.edu.cn"));
+    }
+
+    @Test
+    void emptyWhitelistAllowsAnyValidEmail() {
+        var service = new AuthConfigService("cloud", "jlu-email", "", "on");
+
+        assertTrue(service.config().allowedEmailDomains().isEmpty());
+        assertTrue(service.allowsEmail("anyone@example.com"));
+        assertTrue(service.allowsEmail("student@jlu.edu.cn"));
+        assertFalse(service.allowsEmail("not-an-email"));
+    }
+
+    @Test
+    void nonEmptyWhitelistStillRestrictsDomains() {
+        var service = new AuthConfigService("cloud", "jlu-email", "jlu.edu.cn", "on");
+
+        assertFalse(service.allowsEmail("anyone@example.com"));
+        assertTrue(service.allowsEmail("student@jlu.edu.cn"));
     }
 
     @Test

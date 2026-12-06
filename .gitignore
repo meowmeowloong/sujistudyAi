@@ -2,6 +2,8 @@
 .screenshots/
 server/target/
 *.log
+# 一键部署脚本的日志与 PID 文件
+logs/
 .env
 .idea/
 *.iml
@@ -9,7 +11,8 @@ server/target/
 node_modules/
 dist/
 client/tsconfig.tsbuildinfo
-DOVideo-AI/
+# 参考项目（外部开源仓库，自带 .git，仅本地保留）
+reference-project/
 *.class
 tools/mineru/.venv/
 tools/mineru/blobs/

@@ -65,7 +65,7 @@ class RegistrationServiceTest {
 
     @Test
     void normalizesEmailAndFitsLongAddressesIntoUsernameSchema() {
-        var service = service("cloud", "open", "on");
+        var service = service("cloud", "jlu-email", "on");
         User shortAddress = service.register(null, " Student@JLU.EDU.CN ", "fixture password");
         String longAddress = "a".repeat(64) + "@jlu.edu.cn";
         User longAddressUser = service.register(null, longAddress, "fixture password");
@@ -84,7 +84,7 @@ class RegistrationServiceTest {
         when(users.insert(any(User.class))).thenThrow(new DuplicateKeyException("fixture duplicate"));
 
         var exception = assertThrows(RegistrationService.RegistrationException.class,
-                () -> service("cloud", "open", "on").register(null, "student@jlu.edu.cn", "fixture password"));
+                () -> service("cloud", "jlu-email", "on").register(null, "student@jlu.edu.cn", "fixture password"));
 
         assertEquals(HttpStatus.CONFLICT, exception.status());
         assertEquals("邮箱已存在", exception.getMessage());
@@ -93,7 +93,7 @@ class RegistrationServiceTest {
     @Test
     void disabledVerificationSkipsVerificationAndBlocksSend() {
         var verification = mock(EmailVerificationService.class);
-        var config = new AuthConfigService("cloud", "open", "jlu.edu.cn", "on");
+        var config = new AuthConfigService("cloud", "jlu-email", "jlu.edu.cn", "on");
         var registration = new RegistrationService(users, hasher, config, verification);
 
         User registered = registration.register(null, EMAIL, "fixture password", "123456");
@@ -237,6 +237,32 @@ class RegistrationServiceTest {
         verifyNoInteractions(sender, users, hasher);
     }
 
+    @Test
+    void emptyWhitelistRegistersAnyEmailDomain() {
+        var verification = mock(EmailVerificationService.class);
+        var registration = emptyWhitelistService(false, verification);
+
+        User registered = registration.register(null, " Anyone@Example.COM ", "fixture password");
+
+        assertEquals("anyone@example.com", registered.getEmail());
+        assertEquals("anyone@example.com", registered.getUsername());
+        assertEquals("USER", registered.getRole());
+        verify(users).insert(registered);
+        verifyNoInteractions(verification);
+    }
+
+    @Test
+    void emptyWhitelistStillRejectsMalformedEmail() {
+        var verification = mock(EmailVerificationService.class);
+        var registration = emptyWhitelistService(true, verification);
+
+        var exception = assertThrows(RegistrationService.RegistrationException.class,
+                () -> registration.sendVerificationCode("not-an-email", IP));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.status());
+        verifyNoInteractions(verification, users, hasher);
+    }
+
     private RegistrationService verifiedService(String mode, EmailVerificationService verification) {
         var config = new AuthConfigService("local", mode, "jlu.edu.cn", "on");
         var row = new SystemSettings();
@@ -245,6 +271,18 @@ class RegistrationServiceTest {
         row.setAllowedEmailDomains("jlu.edu.cn");
         row.setEmailVerifyEnabled(true);
         config.apply(row);
+        return new RegistrationService(users, hasher, config, verification);
+    }
+
+    private RegistrationService emptyWhitelistService(boolean emailVerifyEnabled, EmailVerificationService verification) {
+        var config = new AuthConfigService("cloud", "jlu-email", "", "on");
+        var row = new SystemSettings();
+        row.setDeployMode("cloud");
+        row.setRegistrationMode("jlu-email");
+        row.setAllowedEmailDomains("");
+        row.setEmailVerifyEnabled(emailVerifyEnabled);
+        config.apply(row);
+        assertTrue(config.config().allowedEmailDomains().isEmpty());
         return new RegistrationService(users, hasher, config, verification);
     }
 

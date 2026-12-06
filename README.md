@@ -56,6 +56,7 @@
         <li><a href="#configuration">配置环境变量</a></li>
         <li><a href="#infrastructure">启动中间件</a></li>
         <li><a href="#installation">启动后端与前端</a></li>
+        <li><a href="#one-click-deploy">一键本地部署</a></li>
       </ul>
     </li>
     <li><a href="#usage">使用指南</a></li>
@@ -251,6 +252,79 @@ bash scripts/init-env.sh
 3. 打开网页。新库会显示 `SetupWizard`，依次选择 `local`／`cloud`、创建首位管理员、填写部署策略及所需默认模型。已有用户的数据库直接进入登录流程。需要在启动时创建 root 账号的既有部署可使用 `SUJISTUDY_ROOT_PASSWORD`。
 4. 如需启用 MinerU 文档解析侧车，在 Windows PowerShell 运行 `scripts/mineru-up.ps1`。侧车使用 `8100`、`8101` 端口。
 
+<a id="one-click-deploy"></a>
+
+### 一键本地部署
+
+上面的手工步骤可以交给一键脚本完成。脚本按顺序执行环境检查、密钥生成、中间件启动、后端打包与启动、前端依赖安装与启动，最后打印访问地址与管理员密码来源。
+
+```bash
+# Linux / macOS
+bash scripts/deploy-local.sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1
+
+# Windows 双击
+scripts\deploy-local.bat
+```
+
+脚本依次完成这些动作：
+
+1. 检查 `docker`（含守护进程）、`docker compose` v2、`java` 17 及以上、`node` 18 及以上与 `npm`。缺少哪一项就打印该平台的准确安装命令并退出。
+2. `infra/.env` 或 `server/.env` 缺失时调用 `scripts/init-env.sh`／`scripts/init-env.ps1` 生成随机密码与密钥；两份文件都存在时保留原内容。
+3. 用 `infra/.env` 启动 `infra/docker-compose.yml` 里的 `redis`、`rabbitmq`、`minio` 与 `qdrant`。
+4. 轮询 MySQL `3306`、Redis `6379`、RabbitMQ `5672`、MinIO `9000` 与 Qdrant `6333`，最多等待 `120` 秒，超时会指出哪一项没有就绪。
+5. 按 `SUJISTUDY_DB_URL` 里的库名确认业务库存在；源码比 jar 新时才执行 `./mvnw -q -DskipTests package`。
+6. 后台启动后端 jar 与 Vite，日志与 PID 文件写入 `logs/` 目录。
+7. 轮询 `http://127.0.0.1:8080/api/setup/status` 与 `http://127.0.0.1:5173`，就绪后打印访问地址。
+
+后端固定从仓库根目录启动，`application.yml` 里 `optional:file:./server/.env` 的相对路径因此始终指向 `server/.env`。后端或前端的端口已被其他进程占用时，脚本只提示并不结束占用者，此时跳过对应的 HTTP 就绪检查。
+
+停止与清理：
+
+```bash
+# 只停后端与前端，中间件容器继续运行
+bash scripts/deploy-local.sh --stop
+
+# 停后端与前端，再停止中间件容器（数据卷保留）
+bash scripts/deploy-local.sh --clean
+```
+
+Windows 上对应 `-Stop` 与 `-Clean`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -Stop
+powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -Clean
+```
+
+脚本可以重复执行：进程已在运行时跳过启动，端口被其他进程占用时只提示、不结束占用者。`logs/` 内容如下：
+
+| 文件 | 用途 |
+|---|---|
+| `logs/backend.log`、`logs/backend.err.log` | 后端标准输出与错误输出，Windows 下保留上一轮为 `.prev` |
+| `logs/backend.pid` | 后端进程号 |
+| `logs/frontend.log`、`logs/frontend.err.log` | Vite 标准输出与错误输出 |
+| `logs/frontend.pid` | 前端进程号 |
+
+日志（`*.log`）由 `.gitignore` 覆盖；PID 文件同样只留在本机。
+
+> **MySQL 需要单独确认**：`infra/docker-compose.yml` 只定义 Redis、RabbitMQ、MinIO 与 Qdrant，不含 MySQL。脚本检测宿主 `3306`：已监听就复用；未监听时先打印准备方式，其余准备动作（打包 jar、安装前端依赖）照常执行，最后汇总未满足项并以退出码 `2` 结束，补齐数据库后重跑即可。需要用 Docker 起一个 `mysql:8.0` 时显式加参数，该容器占用 `3306`，账号与库名取 `server/.env` 的 `SUJISTUDY_DB_USER` 与 `SUJISTUDY_DB_URL`：
+
+```bash
+# Linux / macOS
+bash scripts/deploy-local.sh --with-mysql
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -WithMysql
+```
+
+> **管理员密码**：管理员账号是 `root`，初始密码取 `server/.env` 里的 `SUJISTUDY_ROOT_PASSWORD`。该键为空时不会预建 `root`，首次打开网页由 `SetupWizard` 向导创建首位管理员。脚本只打印键名，不打印密码本身。
+
+其余前置条件需要自行准备：`server/.env` 里的 `SUJISTUDY_MAGPIE_BASE_URL` 与 `SUJISTUDY_MAGPIE_API_KEY`（也可在网页的模型设置里按槽位填写）、`ffmpeg`／`ffprobe`（视频转码与抽帧）、MinerU 侧车（`SUJISTUDY_DOC_PARSER=mineru` 时先运行 `scripts/mineru-up.ps1`）。脚本结尾会列出这些未满足项。
+
+> **同名容器冲突**：若某个中间件容器不是由 `infra/docker-compose.yml` 创建（例如早先手工 `docker run` 起的同名容器），`docker compose up -d` 会因名称被占用而报错。脚本在四个端口都已监听时打印原因并继续部署，不会删除该容器；需要由 compose 统一管理时先自行删除外部容器再重跑。`--clean` 同样只处理 compose 管理的容器。
+
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
 ---
@@ -292,6 +366,7 @@ bash scripts/init-env.sh
 | 运行前端单测 | `npm --prefix client run test` | Vitest 覆盖上传、管理后台、初始化向导和材料预览等流程 |
 | 运行后端单测 | `cd server && ./mvnw test` | Maven Surefire 报告位于 `server/target/surefire-reports/` |
 | 运行全量验证 | `bash scripts/verify.sh` | 执行 `mvn clean verify` |
+| 一键本地部署 | `bash scripts/deploy-local.sh` | 环境检查、中间件、后端与前端一次拉起，加 `--stop`／`--clean` 停止 |
 | 数据库备份 | `bash scripts/backup.sh` | 生成 MySQL 压缩逻辑备份与 MinIO／Qdrant 数据目录摘要 |
 | 运行健康巡检 | `bash scripts/check-health.sh` | 检查后端、中间件、Magpie 与磁盘余量，异常时返回非零退出码 |
 

@@ -31,7 +31,7 @@ class SystemSettingsServiceTest {
         verify(settingsMapper).upsert(captor.capture());
         assertTrue(captor.getValue().isInitialized());
         assertEquals("cloud", captor.getValue().getDeployMode());
-        assertEquals("jlu-email", captor.getValue().getRegistrationMode());
+        assertEquals("open", captor.getValue().getRegistrationMode());
         assertEquals("jlu.edu.cn,example.edu", captor.getValue().getAllowedEmailDomains());
         assertEquals(35, captor.getValue().getDefaultDailyQuota());
 
@@ -109,6 +109,29 @@ class SystemSettingsServiceTest {
         } finally {
             TransactionSynchronizationManager.clearSynchronization();
         }
+    }
+
+    @Test
+    void settingsPatchAllowsEmptyWhitelistWithEmailVerification() {
+        var authConfig = new AuthConfigService("local", "open", "jlu.edu.cn", "on");
+        var service = new SystemSettingsService(settingsMapper, userMapper, authConfig);
+        var locked = new SystemSettings();
+        locked.setInitialized(true);
+        locked.setDeployMode("cloud");
+        locked.setRegistrationMode("jlu-email");
+        locked.setAllowedEmailDomains("");
+        locked.setDefaultDailyQuota(20);
+        locked.setEmailVerifyEnabled(true);
+        when(settingsMapper.lockRow()).thenReturn(locked);
+
+        var effective = service.updateSettings(null, "jlu-email", List.of(), null, true);
+
+        assertEquals("jlu-email", effective.registrationMode());
+        assertTrue(effective.allowedEmailDomains().isEmpty());
+        assertTrue(effective.emailVerifyEnabled());
+        var captor = ArgumentCaptor.forClass(SystemSettings.class);
+        verify(settingsMapper).upsert(captor.capture());
+        assertEquals("", captor.getValue().getAllowedEmailDomains());
     }
 
     @Test

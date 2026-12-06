@@ -253,7 +253,8 @@ describe('AdminConsole 管理后台', () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: '管理后台' }, { timeout: 5000 }));
+    const toggle = await screen.findByRole('button', { name: '管理后台' }, { timeout: 5000 });
+    fireEvent.click(toggle);
     fireEvent.click(await screen.findByRole('button', { name: '重置密码' }));
     fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'fixture-password' } });
     fireEvent.click(screen.getByRole('button', { name: '确认重置' }));
@@ -270,7 +271,7 @@ describe('AdminConsole 管理后台', () => {
     });
 
     expect(await screen.findByText('已重置「root-admin」的登录密码，当前窗口已更新登录凭证，此前的历史登录会话已全部作废。')).toBeVisible();
-    expect(screen.getByRole('button', { name: '管理后台' })).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
     expect(localStorage.getItem('sujistudy.token')).toBe('fresh-session');
     expect(getPreviewToken()).toBe('fresh-preview');
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/me', expect.objectContaining({

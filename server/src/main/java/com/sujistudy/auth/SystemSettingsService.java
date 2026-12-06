@@ -81,10 +81,6 @@ public class SystemSettingsService implements ApplicationRunner {
                         .distinct()
                         .toList();
         boolean nextEmailVerify = emailVerifyEnabled == null ? current.emailVerifyEnabled() : emailVerifyEnabled;
-        if (("jlu-email".equals(nextRegistration) || (nextEmailVerify && !"off".equals(nextRegistration)))
-                && nextDomains.isEmpty()) {
-            throw new IllegalArgumentException("启用邮箱域名注册时，邮箱白名单不能为空");
-        }
         int nextQuota = defaultDailyQuota == null ? current.defaultDailyQuota() : defaultDailyQuota;
         if (nextQuota < 0) {
             throw new IllegalArgumentException("默认每日额度不能小于 0");

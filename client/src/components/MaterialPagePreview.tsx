@@ -25,7 +25,7 @@ export default function MaterialPagePreview({ materialId, initialPage, title, sn
   materialId: number;
   initialPage: number;
   title: string;
-  snippet: string | null;
+  snippet?: string | null;
 }) {
   const [page, setPage] = useState(initialPage);
   const [pageCount, setPageCount] = useState<number | null>(null);
@@ -68,7 +68,7 @@ export default function MaterialPagePreview({ materialId, initialPage, title, sn
   const label = `${materialTitle || title} · 第 ${page} 页`;
   const imageError = <div className="preview-page-error">
     <p className="error" role="alert">第 {page} 页图片加载失败。</p>
-    {page === initialPage && <RichText text={snippet || '暂无证据摘录'} />}
+    {page === initialPage && snippet !== undefined && <RichText text={snippet || '暂无证据摘录'} />}
   </div>;
   const loading = <p className="muted" role="status">正在加载第 {page} 页图片…</p>;
 

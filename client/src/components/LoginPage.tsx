@@ -9,9 +9,11 @@ import { Brand } from './Ui';
 
 const resendWaitSeconds = 60;
 
-export default function LoginPage({ notice = '', onClearNotice }: {
+export default function LoginPage({ notice = '', onClearNotice, dialog = false }: {
   notice?: string;
   onClearNotice?: () => void;
+  /** Embed the account form inside a <dialog> instead of a standalone page. */
+  dialog?: boolean;
 }) {
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [registering, setRegistering] = useState(false);
@@ -114,17 +116,8 @@ export default function LoginPage({ notice = '', onClearNotice }: {
     }
   }
 
-  return <main className="sign-in">
-    <header className="sign-in-header"><Brand /><ThemeToggle /></header>
-    <div className="sign-in-layout">
-      <section className="sign-in-intro" aria-labelledby="welcome-title">
-        <div className="sign-in-book"><BookOpen size={34} strokeWidth={1.5} aria-hidden="true" /></div>
-        <div>
-          <h1 id="welcome-title">把课程材料整理成复习笔记</h1>
-          <p>上传视频、讲义与笔记、课件等材料，按出处回看考点，用模拟卷自测。</p>
-        </div>
-      </section>
-      <section className="sign-in-card" aria-labelledby="sign-in-title">
+  const card = (
+    <section className="sign-in-card" aria-labelledby="sign-in-title">
         <h2 id="sign-in-title">{registering ? '注册账户' : '登录'}</h2>
         {registeredIdentifier && <p role="status">注册成功，请登录。</p>}
         <form key={mode} className="account-form" method="post" onSubmit={submit}>
@@ -173,6 +166,21 @@ export default function LoginPage({ notice = '', onClearNotice }: {
           setRegistering(!registering);
         }}>{registering ? '返回登录' : '注册账户'}</button>}
       </section>
+  );
+
+  if (dialog) return card;
+
+  return <main className="sign-in">
+    <header className="sign-in-header"><Brand /><ThemeToggle /></header>
+    <div className="sign-in-layout">
+      <section className="sign-in-intro" aria-labelledby="welcome-title">
+        <div className="sign-in-book"><BookOpen size={34} strokeWidth={1.5} aria-hidden="true" /></div>
+        <div>
+          <h1 id="welcome-title">把课程材料整理成复习笔记</h1>
+          <p>上传视频、讲义与笔记、课件等材料，按出处回看考点，用模拟卷自测。</p>
+        </div>
+      </section>
+      {card}
     </div>
   </main>;
 }

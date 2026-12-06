@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getToken, setToken } from '../api';
 import App from '../App';
@@ -160,11 +160,28 @@ describe('SetupWizard 初始化向导', () => {
     });
   });
 
-  it('遇到 409 已初始化冲突时提示错误并允许跳转登录', async () => {
-    const onAlreadyInitialized = vi.fn();
-    fetchMock.mockResolvedValueOnce(jsonResponse({ error: '系统已完成初始化' }, 409));
+  it('遇到 409 已初始化冲突时提示错误，前往登录时重新检查部署模式', async () => {
+    const initialStatus = {
+      initialized: false,
+      deployMode: 'local',
+      registrationMode: 'open',
+      allowedEmailDomains: [],
+      defaultDailyQuota: 20,
+    };
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(initialStatus))
+      .mockResolvedValueOnce(jsonResponse({ error: '系统已完成初始化' }, 409))
+      .mockResolvedValueOnce(jsonResponse({
+        ...initialStatus,
+        initialized: true,
+        deployMode: 'cloud',
+        registrationMode: 'jlu-email',
+        allowedEmailDomains: ['jlu.edu.cn'],
+      }));
 
-    render(<SetupWizard onCompleted={vi.fn()} onAlreadyInitialized={onAlreadyInitialized} />);
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: '欢迎使用速吉学习' })).toBeVisible();
+
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     fireEvent.change(screen.getByLabelText('管理员用户名'), { target: { value: 'admin' } });
     fireEvent.change(screen.getByLabelText('管理员密码（至少 8 位）'), { target: { value: 'password-123' } });
@@ -174,20 +191,25 @@ describe('SetupWizard 初始化向导', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('系统已完成初始化');
     fireEvent.click(screen.getByRole('button', { name: '前往登录' }));
-    expect(onAlreadyInitialized).toHaveBeenCalledOnce();
+
+    expect(await screen.findByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeVisible();
+    expect(screen.queryByText(/学在吉大/)).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/setup/status', '/api/setup/initialize', '/api/setup/status',
+    ]);
   });
 });
 
 describe('App 初始化分流与禁用态处理', () => {
-  it('当 /api/setup/status 返回 initialized=false 时进入向导，完成后进入工作区', async () => {
+  it('未初始化时进入向导，完成后进入工作区并采用初始化后的部署模式', async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/setup/status') {
         return jsonResponse({
           initialized: false,
-          deployMode: 'local',
-          registrationMode: 'open',
-          allowedEmailDomains: [],
+          deployMode: 'cloud',
+          registrationMode: 'jlu-email',
+          allowedEmailDomains: ['jlu.edu.cn'],
           defaultDailyQuota: 20,
         });
       }
@@ -222,6 +244,7 @@ describe('App 初始化分流与禁用态处理', () => {
     render(<App />);
     expect(await screen.findByRole('heading', { name: '欢迎使用速吉学习' })).toBeVisible();
 
+    fireEvent.click(screen.getByRole('radio', { name: /本地个人版/ }));
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     fireEvent.change(screen.getByLabelText('管理员用户名'), { target: { value: 'admin' } });
     fireEvent.change(screen.getByLabelText('管理员密码（至少 8 位）'), { target: { value: 'admin-pass-123' } });
@@ -231,20 +254,47 @@ describe('App 初始化分流与禁用态处理', () => {
 
     expect(await screen.findByRole('heading', { name: '材料库' }, { timeout: 5000 })).toBeVisible();
     expect(screen.getByText(/尚未配置文本对话模型/)).toBeVisible();
+
+    act(() => setToken(null));
+    expect(screen.getByRole('heading', { name: '本地版可从学在吉大导入' })).toBeVisible();
   });
 
-  it('当 /api/setup/status 失败或返回 initialized=true 时静默回退登录页', async () => {
+  it('系统状态为已初始化的云端版时，介绍页不提学在吉大', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      initialized: true,
+      deployMode: 'cloud',
+      registrationMode: 'jlu-email',
+      allowedEmailDomains: ['jlu.edu.cn'],
+      defaultDailyQuota: 20,
+    }));
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeVisible();
+    expect(screen.queryByText(/学在吉大/)).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('检查系统状态失败时展示介绍页，访客可进入登录', async () => {
     fetchMock.mockRejectedValueOnce(new Error('network down'));
     fetchMock.mockResolvedValueOnce(jsonResponse({
-      deployMode: 'cloud',
-      registrationMode: 'off',
+      deployMode: 'local',
+      registrationMode: 'open',
       allowedEmailDomains: [],
       accountManagementEnabled: true,
     }));
 
     render(<App />);
-    expect(await screen.findByRole('heading', { name: '登录' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeVisible();
     expect(screen.queryByRole('heading', { name: '欢迎使用速吉学习' })).toBeNull();
+    expect(screen.queryByLabelText('账户')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByRole('dialog', { name: '登录' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '登录' })).toBeVisible();
+    expect(screen.getByLabelText('账户')).toHaveFocus();
+    expect(await screen.findByRole('button', { name: '注册账户' })).toBeVisible();
   });
 
   it('已持 token 访问 /api/me 返回 403 ACCOUNT_DISABLED 时清除无效 token 并提示禁用原因', async () => {
@@ -271,6 +321,9 @@ describe('App 初始化分流与禁用态处理', () => {
           accountManagementEnabled: true,
         });
       }
+      if (url === '/api/auth/login') {
+        return jsonResponse({ error: '账户或密码错误' }, 401);
+      }
       return jsonResponse({}, 404);
     });
 
@@ -278,5 +331,15 @@ describe('App 初始化分流与禁用态处理', () => {
     expect(await screen.findByRole('heading', { name: '登录' })).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent('账户已被禁用，请联系管理员');
     expect(getToken()).toBeNull();
+
+    const dialog = screen.getByRole('dialog', { name: '登录' });
+    fireEvent.change(screen.getByLabelText('账户'), { target: { value: 'student' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'fixture-password' } });
+    // 介绍页顶部与弹窗里都有「登录」按钮，提交时限定在弹窗内取值。
+    fireEvent.click(within(dialog).getByRole('button', { name: '登录' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('账户或密码错误');
+    expect(screen.getByRole('dialog', { name: '登录' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 2, name: '登录' })).toBeVisible();
   });
 });

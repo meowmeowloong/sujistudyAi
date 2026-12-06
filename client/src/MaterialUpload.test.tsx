@@ -51,7 +51,9 @@ describe('材料上传', () => {
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
 
-    fireEvent.drop(screen.getByText('也可拖放文件，支持多选'), {
+    const dropzone = screen.getByRole('heading', { name: '拖入文件即可上传' }).closest('.upload-dropzone')!;
+    expect(dropzone).toHaveTextContent('支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片和 ZIP。');
+    fireEvent.drop(dropzone, {
       dataTransfer: { files: [new File(['pdf'], '课程.PDF')], types: ['Files'] },
     });
     fireEvent.change(screen.getByLabelText('选择文件'), {

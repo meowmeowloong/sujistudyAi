@@ -176,6 +176,7 @@ export interface Material {
   materialType: string;
   pageCount?: number | null;
   durationSec?: number | null;
+  createdAt?: string | null;
   status?: string;
   preprocessStage?: string | null;
   preprocessError?: string | null;
@@ -225,6 +226,13 @@ export interface HarnessStep {
 export interface RunView {
   run: { runId: string; status: string; attempts: number; failedRole?: string | null };
   steps: HarnessStep[];
+}
+
+export interface NoteSummary {
+  runId: string;
+  title: string;
+  updatedAt: string;
+  pointCount: number;
 }
 
 export interface PackPoint {
@@ -292,7 +300,7 @@ export interface PackContrast {
 }
 
 export interface PackView {
-  pack: { id: number; runId: string; title: string; status: string; structureJson: string | null };
+  pack: { id: number; runId: string; title: string; status: string; structureJson: string | null; createdAt?: string | null };
   points: { point: PackPoint; evidences: PackEvidence[] }[];
   quickRefs: PackQuickRef[];
   contrasts: PackContrast[];
@@ -363,6 +371,21 @@ export interface PaperView {
 export interface PaperPair {
   answer: PaperView;
   blank: PaperView;
+}
+
+export interface PaperJobStart {
+  jobId: string;
+  estimatedMs: number;
+}
+
+export interface PaperJobView {
+  status: 'RUNNING' | 'DONE' | 'FAILED';
+  stage: 'PREPARING' | 'SELECTING' | 'GENERATING' | 'SAVING' | 'DONE';
+  percent: number;
+  elapsedMs: number;
+  estimatedMs: number;
+  error: string | null;
+  papers: PaperPair | null;
 }
 
 export interface DiagnosisQuestion {
@@ -1061,6 +1084,10 @@ export function startRun(materialIds: number[]) {
   });
 }
 
+export function listNotes(signal?: AbortSignal): Promise<NoteSummary[]> {
+  return request<NoteSummary[]>(runsUrl, { signal });
+}
+
 export function getRun(runId: string, signal?: AbortSignal) {
   return request<RunView>(`${runsUrl}/${encodeURIComponent(runId)}`, { signal });
 }
@@ -1206,6 +1233,21 @@ export function generatePaper(runId: string, description: string | null): Promis
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ description }),
+  });
+}
+
+export function startPaperGeneration(runId: string, description: string | null): Promise<PaperJobStart> {
+  return request<PaperJobStart>(`${runsUrl}/${encodeURIComponent(runId)}/papers/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ description }),
+  });
+}
+
+export function getPaperGeneration(runId: string, jobId: string, signal?: AbortSignal): Promise<PaperJobView> {
+  return request<PaperJobView>(`${runsUrl}/${encodeURIComponent(runId)}/papers/jobs/${encodeURIComponent(jobId)}`, {
+    signal,
+    cache: 'no-store',
   });
 }
 

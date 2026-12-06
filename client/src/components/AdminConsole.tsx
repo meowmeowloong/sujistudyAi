@@ -987,12 +987,12 @@ export default function AdminConsole({
                       setSettingsNotice('');
                     }}
                   >
-                    <option value="jlu-email">高校邮箱白名单注册</option>
+                    <option value="jlu-email">邮箱注册（邮件验证码）</option>
                     <option value="open">开放注册</option>
                     <option value="off">关闭注册</option>
                   </select>
 
-                  <label htmlFor={`${id}-allowed-domains`}>允许邮箱域名（英文逗号分隔）</label>
+                  <label htmlFor={`${id}-allowed-domains`}>允许邮箱域名（英文逗号分隔，留空表示不限制）</label>
                   <input
                     id={`${id}-allowed-domains`}
                     value={domainsText}

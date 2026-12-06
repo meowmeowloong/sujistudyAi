@@ -52,7 +52,7 @@ class HarnessControllerTest {
         when(redis.opsForValue()).thenReturn(values);
         when(values.setIfAbsent(eq(PAPER_LOCK_KEY), anyString(), eq(180_000L), eq(MILLISECONDS))).thenReturn(true);
         mvc = MockMvcBuilders.standaloneSetup(new HarnessController(orchestrator, packs, papers, quota, models,
-                        new RedisLock(redis)))
+                        new RedisLock(redis), mock(PaperGenerationJobService.class)))
                 .setControllerAdvice(new QuotaExceptionHandler()).build();
     }
 

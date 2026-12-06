@@ -30,7 +30,7 @@ public class AuthConfigService {
 
     @Autowired
     public AuthConfigService(@Value("${SUJISTUDY_DEPLOY_MODE:local}") String deployMode,
-                             @Value("${SUJISTUDY_REGISTRATION:open}") String registration,
+                             @Value("${SUJISTUDY_REGISTRATION:jlu-email}") String registration,
                              @Value("${SUJISTUDY_ALLOWED_EMAIL_DOMAINS:jlu.edu.cn}") String domains,
                              @Value("${SUJISTUDY_ACCOUNT_MANAGEMENT:on}") String accountManagement,
                              @Value("${SUJISTUDY_DAILY_QUOTA:20}") int defaultDailyQuota) {
@@ -47,7 +47,7 @@ public class AuthConfigService {
             case "cloud" -> "cloud";
             default -> throw new IllegalArgumentException("SUJISTUDY_DEPLOY_MODE 必须为 local 或 cloud");
         };
-        String registrationMode = "cloud".equals(mode) ? "jlu-email" : switch (normalize(registration)) {
+        String registrationMode = switch (normalize(registration)) {
             case "off" -> "off";
             case "open" -> "open";
             case "jlu-email" -> "jlu-email";
@@ -119,7 +119,8 @@ public class AuthConfigService {
     }
 
     public boolean allowsEmail(String email) {
-        return isValidEmailSyntax(email) && config.allowedEmailDomains().contains(emailDomain(email));
+        List<String> domains = config.allowedEmailDomains();
+        return isValidEmailSyntax(email) && (domains.isEmpty() || domains.contains(emailDomain(email)));
     }
 
     public static boolean isValidEmailSyntax(String email) {
