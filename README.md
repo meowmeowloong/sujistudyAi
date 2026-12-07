@@ -45,6 +45,7 @@
       <a href="#about-the-project">关于项目</a>
       <ul>
         <li><a href="#core-features">核心能力</a></li>
+        <li><a href="#screenshots">界面预览</a></li>
         <li><a href="#architecture">系统架构</a></li>
         <li><a href="#built-with">技术栈</a></li>
       </ul>
@@ -77,6 +78,8 @@
   </ol>
 </details>
 
+![速吉学习 SujiStudy](assets/poster.png)
+
 ---
 
 <a id="about-the-project"></a>
@@ -97,6 +100,26 @@
 - **Qdrant 混合向量检索与 AI 流式助手**：基于 `bge-m3` embedding 与 Qdrant 混合排序召回证据；侧边栏 AI 助手支持 MySQL 持久化多会话管理、SSE 逐字流式响应（Markdown ＋ KaTeX 渲染）、随时停止生成、考点跳转以及近 30 天薄弱点画像。
 - **材料库／复习笔记双视图**支持分组折叠、失败材料清理、视频总结悬浮预览、浅色／深色主题与本地历史恢复。`local` 形态支持校内导入，`cloud` 形态支持高校邮箱注册策略、可选验证码和管理后台。
 - **云端管理后台**支持全局模型、每日额度、用户额度覆盖、清零今日用量、账号状态、强制下线和操作审计。登录按账号与客户端地址限流，问答、材料预处理及模拟卷提交有频次限制，流式问答还有并发限制。
+
+<p align="right">(<a href="#readme-top">返回顶部</a>)</p>
+
+<a id="screenshots"></a>
+
+### 界面预览
+
+以下均为最新版实机运行截图（浅色主题）：
+
+| 介绍页 | 液态玻璃登录弹窗 |
+|---|---|
+| ![介绍页](assets/screenshots/landing-light.png) | ![液态玻璃登录弹窗](assets/screenshots/login-dialog.png) |
+
+| 材料库与批量上传 | 复习笔记列表 |
+|---|---|
+| ![材料库](assets/screenshots/materials-light.jpg) | ![复习笔记列表](assets/screenshots/notes-list.png) |
+
+| 复习笔记与原文溯源 |
+|---|
+| ![复习笔记](assets/screenshots/notes-light.png) |
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
