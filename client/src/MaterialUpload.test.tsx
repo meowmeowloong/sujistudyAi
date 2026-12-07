@@ -51,8 +51,10 @@ describe('材料上传', () => {
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
 
-    const dropzone = screen.getByRole('heading', { name: '拖入文件即可上传' }).closest('.upload-dropzone')!;
-    expect(dropzone).toHaveTextContent('支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片和 ZIP。');
+    const dropzone = screen.getByRole('heading', { name: '拖入文件即可上传' }).closest<HTMLElement>('.upload-dropzone')!;
+    const supportedFormats = '支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片及包含 Markdown（.md）文件的 ZIP 压缩包。';
+    expect(within(dropzone).getByText(supportedFormats)).toBeVisible();
+    expect(within(dropzone).getByRole('button', { name: '选择文件' })).toHaveAccessibleDescription(supportedFormats);
     fireEvent.drop(dropzone, {
       dataTransfer: { files: [new File(['pdf'], '课程.PDF')], types: ['Files'] },
     });

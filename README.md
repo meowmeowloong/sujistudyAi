@@ -474,6 +474,8 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -WithMysql
 - [x] 备份与巡检脚本、视频内网加速与同会话本地预览、令牌撤销、管理审计与防刷（M35.1–M35.3）
 - [x] 腾讯云同步部署与生产端到端验收（M36）
 - [x] 管理员自改密会话续接、上传刷新续传与中文 ZIP、Markdown 自动解析（M36.1）
+- [ ] 通用 ZIP 内容识别与解析（待评估）
+- [ ] AI 材料类型建议与人工确认（待评估）
 - [ ] 课程论坛与资料分享（后续演进）
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
