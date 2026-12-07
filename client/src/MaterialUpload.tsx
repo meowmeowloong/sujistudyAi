@@ -524,7 +524,7 @@ export default function MaterialUpload({
         <span className="upload-dropzone-icon"><CloudUpload aria-hidden="true" /></span>
         <div>
           <h2 id={`${inputId}-heading`}>拖入文件即可上传</h2>
-          <p id={`${inputId}-help`} className="muted">支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片和 ZIP。</p>
+          <p id={`${inputId}-help`} className="muted">支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片及包含 Markdown（.md）文件的 ZIP 压缩包。</p>
         </div>
         <button type="button" className="primary" disabled={locked} aria-describedby={`${inputId}-help`}
           onClick={() => fileInput.current?.click()}>选择文件</button>
