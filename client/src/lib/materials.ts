@@ -20,16 +20,27 @@ export const stageLabels: Record<string, string> = {
 };
 
 const videoExtensions = new Set(['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'flv', 'wmv', 'mpeg', 'mpg', 'ts', 'm2ts', '3gp', 'ogv']);
-const documentExtensions = new Set(['pdf', 'docx', 'md', 'markdown', 'txt', 'zip', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
+const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
+const documentExtensions = new Set(['pdf', 'docx', 'md', 'markdown', 'txt', 'zip']);
+
+export function isMarkdownTitle(title: string | null | undefined): boolean {
+  return /\.(md|markdown)$/i.test((title ?? '').trim());
+}
 
 export function inferMaterialType(filename: string): MaterialType | undefined {
   const extension = filename.match(/\.([^.\\/]+)$/)?.[1].toLowerCase();
   if (!extension) return;
   if (videoExtensions.has(extension)) return 'VIDEO';
   if (extension === 'ppt' || extension === 'pptx') return 'SLIDE';
+  // 单张图片由后端按对象头识别并走视觉模型转写题干，归到真题与练习分组，便于直接抽出题目。
+  if (imageExtensions.has(extension)) return questionTypeOf(filename) ?? 'PAST_EXAM';
   if (!documentExtensions.has(extension)) return;
+  return questionTypeOf(filename) ?? 'LECTURE_PDF';
+}
+
+function questionTypeOf(filename: string): MaterialType | undefined {
   if (/真题|试卷/.test(filename)) return 'PAST_EXAM';
   if (/习题|练习|测验/.test(filename)) return 'QUIZ';
   if (/作业/.test(filename)) return 'ASSIGNMENT';
-  return 'LECTURE_PDF';
+  return undefined;
 }

@@ -18,7 +18,8 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private static final String BEARER = "Bearer ";
     private static final String CLAIMS_ATTRIBUTE = AuthFilter.class.getName() + ".claims";
-    private static final Pattern PREVIEW_PATH = Pattern.compile("/api/materials/[0-9]+/(?:content|pages/[0-9]+)");
+    private static final Pattern PREVIEW_PATH =
+            Pattern.compile("/api/materials/[0-9]+/(?:content|pages/[0-9]+|pages/[0-9]+/text)");
 
     private final TokenService tokens;
     private final AuthConfigService authConfig;

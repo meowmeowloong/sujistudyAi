@@ -1,5 +1,9 @@
 import { ArrowRight, BookOpen, CloudUpload, FileQuestion, FileText, GraduationCap, LibraryBig, Link2, MessageCircle, PanelLeft, Settings2, Video } from 'lucide-react';
+import { formatStars, GitHubMark, useGitHubStars } from './GitHubBadge';
 import { Brand } from './Ui';
+
+const repositoryUrl = 'https://github.com/meowmeowloong/sujistudyAi';
+const repositorySlug = 'meowmeowloong/sujistudyAi';
 
 const sampleMaterials = [
   { name: '数据结构课程录像.mp4', icon: Video, status: 'processing' },
@@ -31,16 +35,36 @@ export default function LandingPage({ onLogin, onEnter, deployMode }: {
   onEnter: (trigger: HTMLButtonElement) => void;
   deployMode?: 'local' | 'cloud';
 }) {
+  const stars = useGitHubStars(repositorySlug);
   return <div className="landing-page paper-bg">
     {/* 登录与进入按钮都把触发按钮交给调用方，弹窗关闭后焦点回到原按钮。 */}
     <div className="landing-aura" aria-hidden="true" />
     <div className="landing-aura second" aria-hidden="true" />
     <header className="landing-header">
       <Brand />
-      <button type="button" className="landing-login" onClick={(event) => onLogin(event.currentTarget)}>登录</button>
+      <div className="landing-header-actions">
+        <a className="landing-github" href={repositoryUrl} target="_blank" rel="noreferrer"
+          aria-label={stars === null ? 'GitHub 仓库' : `GitHub 仓库，${stars} 个星标`}>
+          <GitHubMark size={17} />
+          <span className="landing-github-label">Star</span>
+          {stars !== null && <span className="landing-github-count">{formatStars(stars)}</span>}
+        </a>
+        <button type="button" className="landing-login" onClick={(event) => onLogin(event.currentTarget)}>登录</button>
+      </div>
     </header>
 
     <main className="landing-main">
+      {deployMode === 'cloud' && <section className="landing-notice glass" aria-labelledby="landing-notice-title">
+        <h2 id="landing-notice-title">演示站说明</h2>
+        <ul>
+          <li>本站仅作演示体验，数据可能随时清空，建议从 GitHub 拉取到本地使用。</li>
+          <li>请勿在演示站填写不限额、不限期的 API Key，避免被他人滥用。</li>
+        </ul>
+        <a className="landing-notice-link" href={repositoryUrl} target="_blank" rel="noreferrer"
+          aria-label="在 GitHub 上打开仓库">
+          <GitHubMark size={18} />
+        </a>
+      </section>}
       <section className="landing-hero" aria-labelledby="landing-title">
         <h1 id="landing-title">把一学期的材料变成能追问的笔记</h1>
         <p>登录后上传课程录像、讲义和真题，生成带出处的复习笔记，随时回看原文或继续追问。</p>
@@ -71,7 +95,7 @@ export default function LandingPage({ onLogin, onEnter, deployMode }: {
           </ul>
         </section>
 
-        {deployMode === 'local' && <section className="landing-ilearn glass" aria-labelledby="landing-ilearn-title">
+        {deployMode === 'cloud' && <section className="landing-ilearn glass" aria-labelledby="landing-ilearn-title">
           <GraduationCap size={22} aria-hidden="true" />
           <div>
             <h2 id="landing-ilearn-title">本地版可从学在吉大导入</h2>
@@ -103,6 +127,12 @@ export default function LandingPage({ onLogin, onEnter, deployMode }: {
       </div>
     </main>
 
-    <footer className="landing-footer"><Brand /></footer>
+    <footer className="landing-footer">
+      <Brand />
+      <a className="landing-footer-link" href={repositoryUrl} target="_blank" rel="noreferrer">
+        <GitHubMark size={16} />
+        在 GitHub 上查看源码
+      </a>
+    </footer>
   </div>;
 }

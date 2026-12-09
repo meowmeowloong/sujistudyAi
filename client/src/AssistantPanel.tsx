@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { KeyboardEvent, RefObject } from 'react';
 import { ApiError, askAssistantStream, deleteAssistantSession, getAssistantSession, getKnowledge, listAssistantSessions } from './api';
 import type { AssistantReply, AssistantSessionDetail, AssistantSessionSummary, KnowledgeView } from './api';
+import { GlassSelect } from './components/GlassSelect';
 import RichText from './components/RichText';
 import { useToast } from './components/Toast';
 import { copyText } from './lib/clipboard';
@@ -492,14 +493,19 @@ function AssistantDrawer({ runId, available, draftRequest, onCitation }: Assista
         </button>
       </header>
       <div className="assistant-sessions" role="group" aria-label="会话管理">
-        {sessions.length > 0 && <select aria-label="历史会话" value={activeSessionId ?? ''}
-          onChange={(event) => selectSession(event.target.value)}>
-          <option value="" disabled>选择历史会话</option>
-          {sessions.map(({ sessionId, title, messageCount }) => <option key={sessionId} value={sessionId}
-            disabled={deletingSession === sessionId}>
-            {title}（{messageCount} 条消息）
-          </option>)}
-        </select>}
+        {sessions.length > 0 && (
+          <GlassSelect
+            aria-label="历史会话"
+            value={activeSessionId ?? ''}
+            placeholder="选择历史会话"
+            options={sessions.map(({ sessionId, title, messageCount }) => ({
+              value: sessionId,
+              label: `${title}（${messageCount} 条消息）`,
+              disabled: deletingSession === sessionId,
+            }))}
+            onChange={(value) => selectSession(value)}
+          />
+        )}
         <div className="assistant-session-actions">
           <button type="button" ref={newSessionButton} onClick={() => selectSession()}>新对话</button>
           {activeSessionId && <button type="button" className="assistant-delete" ref={deleteButton}

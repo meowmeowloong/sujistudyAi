@@ -52,6 +52,8 @@ public class MaterialPreviewController {
     private static final MediaType VIDEO_MP4 = MediaType.valueOf("video/mp4");
     private static final MediaType TEXT_MARKDOWN_UTF8 = new MediaType("text", "markdown", StandardCharsets.UTF_8);
     private static final MediaType TEXT_PLAIN_UTF8 = new MediaType("text", "plain", StandardCharsets.UTF_8);
+    private static final int MAX_PAGE_TEXT_BLOCKS = 200;
+    private static final int MAX_BLOCK_TEXT_LENGTH = 4000;
 
     private final MaterialService materialService;
     private final MaterialBlockMapper materialBlockMapper;
@@ -92,25 +94,89 @@ public class MaterialPreviewController {
                 .eq(MaterialBlock::getPageNo, pageNo)
                 .last("limit 1"));
         if (block == null) {
-            throw new MaterialNotFoundException("页面未渲染：" + pageNo);
+            throw new MaterialNotFoundException("页面未渲染：第 " + pageNo + " 页没有图片块");
         }
 
-        String metadata = block.getText();
-        if (metadata == null || metadata.isBlank()) {
-            throw new MaterialNotFoundException("页面元数据缺失");
-        }
-        JsonNode objectKey;
+        String objectKey = resolvePageObjectKey(id, pageNo, block.getText());
+        byte[] bytes;
         try {
-            objectKey = objectMapper.readTree(metadata).path("objectKey");
-        } catch (JsonProcessingException exception) {
-            throw new MaterialNotFoundException("页面元数据缺失");
+            bytes = readObject(objectKey, "读取页面图片失败");
+        } catch (RuntimeException exception) {
+            throw new MaterialNotFoundException("页面图片缺失：第 " + pageNo + " 页对象 " + objectKey + " 无法读取");
         }
-        if (!objectKey.isTextual() || objectKey.textValue().isBlank()) {
-            throw new MaterialNotFoundException("页面元数据缺失");
-        }
+        return ResponseEntity.ok().contentType(imageMediaType(bytes)).body(bytes);
+    }
 
-        byte[] bytes = readObject(objectKey.textValue(), "读取页面图片失败");
-        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(bytes);
+    // 单张图片材料的页面图可能是 JPEG、WebP 等，按对象头给出真实类型。
+    private static MediaType imageMediaType(byte[] bytes) {
+        String contentType = DocumentFormat.imageContentType(bytes);
+        return contentType == null ? MediaType.IMAGE_PNG : MediaType.valueOf(contentType);
+    }
+
+    // MinerU 的 IMAGE 块 text 是相对路径，渲染出的块是 JSON 元数据，两种都要能取到对象。
+    private String resolvePageObjectKey(Long materialId, int pageNo, String metadata) {
+        if (metadata == null || metadata.isBlank()) {
+            throw new MaterialNotFoundException("页面图片元数据缺失：第 " + pageNo + " 页");
+        }
+        String raw = metadata.strip();
+        try {
+            JsonNode objectKey = objectMapper.readTree(raw).path("objectKey");
+            if (objectKey.isTextual() && !objectKey.textValue().isBlank()) {
+                return objectKey.textValue().strip();
+            }
+        } catch (JsonProcessingException ignored) {
+            // 非 JSON 文本按相对对象名处理。
+        }
+        return relativePageObjectKey(materialId, pageNo, raw);
+    }
+
+    private String relativePageObjectKey(Long materialId, int pageNo, String raw) {
+        String normalized = raw.replace('\\', '/');
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        String key = "materials/" + materialId + "/" + normalized;
+        for (String segment : key.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                throw new MaterialNotFoundException("页面图片路径非法：第 " + pageNo + " 页");
+            }
+        }
+        return key;
+    }
+
+    @GetMapping("/{id}/pages/{pageNo}/text")
+    public PageText pageText(@PathVariable("id") Long id, @PathVariable("pageNo") int pageNo) {
+        materialService.requireOwned(id, UserContext.require());
+        List<MaterialBlock> blocks = materialBlockMapper.selectList(Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, id)
+                .ne(MaterialBlock::getBlockType, "IMAGE")
+                .and(query -> query.eq(MaterialBlock::getPageNo, pageNo)
+                        .or()
+                        .eq(MaterialBlock::getSlideNo, pageNo))
+                .orderByAsc(MaterialBlock::getBlockIndex)
+                .last("limit " + MAX_PAGE_TEXT_BLOCKS));
+        List<PageTextBlock> result = new ArrayList<>();
+        for (MaterialBlock block : blocks) {
+            String text = block.getText();
+            if (text == null || text.isBlank()) {
+                continue;
+            }
+            result.add(new PageTextBlock(block.getBlockType(), truncate(text.strip(), MAX_BLOCK_TEXT_LENGTH)));
+        }
+        return new PageText(id, pageNo, result);
+    }
+
+    private static String truncate(String text, int maxCodePoints) {
+        if (text.codePointCount(0, text.length()) <= maxCodePoints) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, maxCodePoints));
+    }
+
+    public record PageText(Long materialId, int pageNo, List<PageTextBlock> blocks) {
+    }
+
+    public record PageTextBlock(String type, String text) {
     }
 
     @GetMapping("/{id}/content")

@@ -9,6 +9,7 @@ import com.sujistudy.llm.LlmConfigService.SlotsView;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.llm.ModelConnectivityService;
 import com.sujistudy.llm.ModelConnectivityService.ConnectivityResult;
+import com.sujistudy.llm.ModelConnectivityService.ModelsResult;
 import com.sujistudy.llm.ModelEndpointSecurity;
 import com.sujistudy.mapper.SystemModelConfigMapper;
 import com.sujistudy.mapper.UserLlmConfigMapper;
@@ -23,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.net.UnknownHostException;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -151,5 +153,20 @@ class LlmConfigControllerTest {
                     () -> realConfigs.saveSystem(ModelCapability.CHAT, blocked, "m", "sk-123456"));
         }
         verifyNoInteractions(userMapper, sysMapper);
+    }
+
+    @Test
+    void listModelsDelegatesToConnectivityService() throws Exception {
+        when(connectivity.listModels(7L, "https://models.example/v1", "sk-123", "chat"))
+                .thenReturn(new ModelsResult(true, List.of("a", "b"), "获取成功（共 2 个模型）"));
+
+        mvc.perform(post(ROUTE + "/models")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"baseUrl\":\"https://models.example/v1\",\"apiKey\":\"sk-123\",\"capability\":\"chat\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.models[0]").value("a"))
+                .andExpect(jsonPath("$.models[1]").value("b"))
+                .andExpect(jsonPath("$.message").value("获取成功（共 2 个模型）"));
     }
 }

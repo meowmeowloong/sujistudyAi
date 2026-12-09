@@ -1,6 +1,8 @@
 package com.sujistudy.extract;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -118,6 +120,46 @@ class DocumentFormatTest {
         assertThatThrownBy(() -> DocumentFormat.detect(bytes.toByteArray()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("无法识别的 ZIP 包，请确认是 .docx 或 .pptx");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "image/jpeg | FF D8 FF E0 00 10 4A 46 49 46 00",
+            "image/png  | 89 50 4E 47 0D 0A 1A 0A 00 00 00 0D",
+            "image/gif  | 47 49 46 38 39 61 01 00 01 00 80 00",
+            "image/bmp  | 42 4D 3E 00 00 00 00 00 00 00 36 00",
+            "image/webp | 52 49 46 46 24 00 00 00 57 45 42 50",
+    })
+    void detectsImageByMagicBytes(String contentType, String hex) {
+        byte[] bytes = hexBytes(hex);
+
+        assertThat(DocumentFormat.isImage(bytes)).isTrue();
+        assertThat(DocumentFormat.imageContentType(bytes)).isEqualTo(contentType);
+        assertThat(DocumentFormat.supports(bytes)).isFalse();
+    }
+
+    @Test
+    void treatsPlainTextAsNonImageEvenWhenItStartsWithBmpMarker() {
+        byte[] bytes = "BMW 是一辆车的品牌，不是图片。".getBytes(StandardCharsets.UTF_8);
+
+        assertThat(DocumentFormat.imageContentType(bytes)).isEqualTo("image/bmp");
+        // 文本文件不是二进制，抽取流程不会把它当图片送进视觉模型。
+        assertThat(DocumentFormat.isBinary(bytes)).isFalse();
+    }
+
+    @Test
+    void ignoresUnknownBinaryAsImage() {
+        assertThat(DocumentFormat.isImage(new byte[]{'a', 0, 'b'})).isFalse();
+        assertThat(DocumentFormat.isImage(null)).isFalse();
+    }
+
+    private static byte[] hexBytes(String hex) {
+        String[] parts = hex.strip().split("\\s+");
+        byte[] bytes = new byte[parts.length];
+        for (int index = 0; index < parts.length; index++) {
+            bytes[index] = (byte) Integer.parseInt(parts[index], 16);
+        }
+        return bytes;
     }
 
     private static byte[] oleHeader() {

@@ -179,8 +179,7 @@ describe('AI 助手', () => {
     expect(await screen.findByText('近期的回答')).toBeVisible();
     expect(listAssistantSessions).toHaveBeenCalledWith('run-1', expect.any(AbortSignal));
     expect(getAssistantSession).toHaveBeenCalledWith('run-1', recent.sessionId, expect.any(AbortSignal));
-    expect(screen.getByRole('combobox', { name: '历史会话' })).toHaveValue(recent.sessionId);
-    expect(screen.getByRole('option', { name: '近期复习（4 条消息）' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '历史会话' })).toHaveTextContent('近期复习（4 条消息）');
     expect(screen.getByText('近期的问题')).toBeVisible();
     expect(screen.getByText('单独的回答')).toBeVisible();
     expect(screen.getByText('单独的问题')).toBeVisible();
@@ -194,9 +193,10 @@ describe('AI 助手', () => {
     vi.mocked(getAssistantSession).mockImplementationOnce(() => new Promise((resolve) => { finishRecent = resolve; }));
     render(<AssistantPanel runId="run-1" available draftRequest={null} onCitation={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'AI 助手' }));
-    const choices = await screen.findByRole('combobox', { name: '历史会话' });
+    const choices = await screen.findByRole('button', { name: '历史会话' });
     const recentSignal = vi.mocked(getAssistantSession).mock.calls[0][2];
-    fireEvent.change(choices, { target: { value: earlier.sessionId } });
+    fireEvent.click(choices);
+    fireEvent.click(screen.getByRole('option', { name: /之前的复习/ }));
     expect(recentSignal?.aborted).toBe(true);
     expect(await screen.findByText('之前的回答')).toBeVisible();
     await act(async () => finishRecent(recentDetail));
@@ -204,7 +204,8 @@ describe('AI 助手', () => {
 
     let finishAfterClose!: (detail: AssistantSessionDetail) => void;
     vi.mocked(getAssistantSession).mockImplementationOnce(() => new Promise((resolve) => { finishAfterClose = resolve; }));
-    fireEvent.change(choices, { target: { value: recent.sessionId } });
+    fireEvent.click(choices);
+    fireEvent.click(screen.getByRole('option', { name: /近期复习/ }));
     const closedSignal = vi.mocked(getAssistantSession).mock.lastCall![2];
     fireEvent.click(screen.getByRole('button', { name: '关闭 AI 助手' }));
     expect(closedSignal?.aborted).toBe(true);
@@ -214,7 +215,8 @@ describe('AI 助手', () => {
     expect(screen.queryByText('旧回答')).toBeNull();
 
     vi.mocked(getAssistantSession).mockImplementationOnce(() => new Promise(() => {}));
-    fireEvent.change(choices, { target: { value: earlier.sessionId } });
+    fireEvent.click(choices);
+    fireEvent.click(screen.getByRole('option', { name: /之前的复习/ }));
     const pageHideSignal = vi.mocked(getAssistantSession).mock.lastCall![2];
     fireEvent(window, new PageTransitionEvent('pagehide', { persisted: true }));
     expect(pageHideSignal?.aborted).toBe(true);
@@ -232,17 +234,17 @@ describe('AI 助手', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByText('分层模型')).toBeVisible();
     await act(async () => finishList([recent, earlier]));
-    const choices = screen.getByRole('combobox', { name: '历史会话' });
-    expect(choices).toHaveValue(reply.sessionId);
-    expect(within(choices).getAllByRole('option')[1]).toHaveTextContent('新问题 请举例（2 条消息）');
+    const choices = screen.getByRole('button', { name: '历史会话' });
+    expect(choices).toHaveTextContent('新问题 请举例（2 条消息）');
     expect(getAssistantSession).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '新对话' }));
-    expect(choices).toHaveValue('');
+    expect(choices).toHaveTextContent('选择历史会话');
     expect(screen.queryByText('分层模型')).toBeNull();
     expect(screen.getByRole('group', { name: '快捷提问' })).toBeVisible();
-    expect(within(choices).getByRole('option', { name: '新问题 请举例（2 条消息）' })).toBeInTheDocument();
-    expect(within(choices).getByRole('option', { name: '近期复习（2 条消息）' })).toBeInTheDocument();
+    fireEvent.click(choices);
+    expect(screen.getByRole('option', { name: '新问题 请举例（2 条消息）' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '近期复习（2 条消息）' })).toBeInTheDocument();
     expect(deleteAssistantSession).not.toHaveBeenCalled();
   });
 
@@ -260,7 +262,7 @@ describe('AI 助手', () => {
 
     expect(await screen.findByText('之前的回答')).toBeVisible();
     expect(deleteAssistantSession).toHaveBeenNthCalledWith(1, 'run-1', recent.sessionId);
-    expect(screen.getByRole('combobox', { name: '历史会话' })).toHaveValue(earlier.sessionId);
+    expect(screen.getByRole('button', { name: '历史会话' })).toHaveTextContent('之前的复习');
     expect(screen.queryByRole('option', { name: '近期复习（2 条消息）' })).toBeNull();
     expect(toast).toHaveBeenCalledWith('已删除对话', 'success');
 
@@ -273,7 +275,7 @@ describe('AI 助手', () => {
     expect(await screen.findByText('分层模型')).toBeVisible();
     await act(async () => finishDelete());
     expect(deleteAssistantSession).toHaveBeenNthCalledWith(2, 'run-1', earlier.sessionId);
-    expect(screen.getByRole('combobox', { name: '历史会话' })).toHaveValue(reply.sessionId);
+    expect(screen.getByRole('button', { name: '历史会话' })).toHaveTextContent('哪些概念最容易混淆？');
     expect(screen.queryByRole('option', { name: '之前的复习（2 条消息）' })).toBeNull();
     expect(screen.getByText('分层模型')).toBeVisible();
 
@@ -281,7 +283,7 @@ describe('AI 助手', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     expect(await screen.findByRole('group', { name: '快捷提问' })).toBeVisible();
     expect(deleteAssistantSession).toHaveBeenNthCalledWith(3, 'run-1', reply.sessionId);
-    expect(screen.queryByRole('combobox', { name: '历史会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '历史会话' })).toBeNull();
   });
 
   it('历史列表加载失败时静默降级，仍可正常发送问题', async () => {
@@ -291,7 +293,7 @@ describe('AI 助手', () => {
     await screen.findByText('近 7 天学习进度');
     expect(listAssistantSessions).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('combobox', { name: '历史会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '历史会话' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '哪些概念最容易混淆？' }));
     expect(await screen.findByText('分层模型')).toBeVisible();
     expect(askAssistantStream).toHaveBeenCalledWith(
@@ -331,13 +333,13 @@ describe('AI 助手', () => {
     expect(log.querySelector('.assistant-streaming .katex')).toBeVisible();
     expect(scrollTop).toBe(100);
     expect(screen.queryByRole('button', { name: '网络分层' })).toBeNull();
-    expect(screen.queryByRole('combobox', { name: '历史会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '历史会话' })).toBeNull();
 
     await act(async () => stream.finish(reply));
     expect(log.querySelector('.assistant-streaming')).toBeNull();
     expect(log.querySelector('.katex')).toBeNull();
     expect(screen.getByRole('button', { name: '网络分层' })).toBeVisible();
-    expect(screen.getByRole('option', { name: '解释分层模型。（2 条消息）' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '历史会话' })).toHaveTextContent('解释分层模型。（2 条消息）');
     expect(scrollTop).toBe(100);
   });
 
@@ -356,7 +358,7 @@ describe('AI 助手', () => {
     expect(screen.getByText('已停止生成')).toBeVisible();
     expect(screen.getByRole('textbox', { name: '问题' })).toHaveValue('  请详细说明。');
     expect(screen.queryByText('尚未完成')).toBeNull();
-    expect(screen.queryByRole('combobox', { name: '历史会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '历史会话' })).toBeNull();
 
     const retry = deferStream();
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -371,7 +373,7 @@ describe('AI 助手', () => {
     expect(screen.getByText('新的增量')).toBeVisible();
     expect(screen.getByRole('button', { name: '停止生成' })).toBeEnabled();
     await act(async () => retry.finish(reply));
-    expect(screen.getByRole('option', { name: '请详细说明。（2 条消息）' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '历史会话' })).toHaveTextContent('请详细说明。（2 条消息）');
   });
 
   it('流式错误后丢弃增量、保留新草稿并允许再次提问', async () => {
@@ -384,7 +386,7 @@ describe('AI 助手', () => {
     await act(async () => stream.fail(new ApiError('回答引用校验失败。', 500)));
     expect(screen.getByRole('alert')).toHaveTextContent('回答引用校验失败。');
     expect(screen.queryByText('未校验的答复')).toBeNull();
-    expect(screen.queryByRole('combobox', { name: '历史会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '历史会话' })).toBeNull();
     expect(screen.getByRole('textbox', { name: '问题' })).toHaveValue('新草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByText('分层模型')).toBeVisible();
@@ -419,14 +421,15 @@ describe('AI 助手', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     act(() => first.emit('当前对话的增量'));
 
-    const choices = screen.getByRole('combobox', { name: '历史会话' });
-    fireEvent.change(choices, { target: { value: earlier.sessionId } });
+    const choices = screen.getByRole('button', { name: '历史会话' });
+    fireEvent.click(choices);
+    fireEvent.click(screen.getByRole('option', { name: /之前的复习/ }));
     expect(first.signal?.aborted).toBe(true);
     expect(await screen.findByText('之前的回答')).toBeVisible();
     await act(async () => first.finish({ ...reply, answer: '跨会话的回答' }));
     expect(screen.queryByText('跨会话的回答')).toBeNull();
     expect(screen.queryByText('当前对话的增量')).toBeNull();
-    expect(choices).toHaveValue(earlier.sessionId);
+    expect(choices).toHaveTextContent('之前的复习');
 
     const second = deferStream();
     fireEvent.change(textbox, { target: { value: '追问之前的内容' } });
@@ -434,7 +437,7 @@ describe('AI 助手', () => {
     fireEvent.click(screen.getByRole('button', { name: '新对话' }));
     expect(second.signal?.aborted).toBe(true);
     await act(async () => second.finish(reply));
-    expect(choices).toHaveValue('');
+    expect(choices).toHaveTextContent('选择历史会话');
     expect(screen.getByRole('textbox', { name: '问题' })).toHaveValue('');
     expect(screen.getByRole('group', { name: '快捷提问' })).toBeVisible();
     expect(screen.queryByText('分层模型')).toBeNull();

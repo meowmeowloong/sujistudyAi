@@ -35,7 +35,7 @@ class AuthFilterTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {CONTENT_PATH, "/api/materials/1/pages/1"})
+    @ValueSource(strings = {CONTENT_PATH, "/api/materials/1/pages/1", "/api/materials/1/pages/1/text"})
     void acceptsPreviewQueryTokenForExactMaterialsGet(String path) throws Exception {
         var request = new MockHttpServletRequest("GET", path);
         request.addParameter("access_token", previewToken);
@@ -74,7 +74,8 @@ class AuthFilterTest {
     @ParameterizedTest
     @ValueSource(strings = {"/api/me", "/api/assistant/ask", "/api/admin/users", "/api/materials",
             "/api/materials-other/1/content", "/api/materials/1/prepare", "/api/materials/1/content/",
-            "/api/materials/1/content;extra=x", "/api/materials//1/content", "/api/materials/1/pages/1/extra"})
+            "/api/materials/1/content;extra=x", "/api/materials//1/content", "/api/materials/1/pages/1/extra",
+            "/api/materials/1/pages/1/text/extra", "/api/materials/1/pages/1/text;extra=x"})
     void rejectsPreviewQueryTokenOutsideExactMaterialRoutes(String path) throws Exception {
         var request = new MockHttpServletRequest("GET", path);
         request.addParameter("access_token", previewToken);

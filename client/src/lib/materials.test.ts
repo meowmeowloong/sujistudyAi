@@ -13,7 +13,7 @@ it('根据最后一段扩展名识别视频和课件', () => {
 });
 
 it('按文档、压缩包和图片的文件名识别材料类型', () => {
-  for (const filename of ['图文.pdf', '笔记.DOCX', '课堂笔记.md', '课程.markdown', '记录.txt', '课件.pptx.zip', '示意图.webp']) {
+  for (const filename of ['图文.pdf', '笔记.DOCX', '课堂笔记.md', '课程.markdown', '记录.txt', '课件.pptx.zip']) {
     expect(inferMaterialType(filename)).toBe('LECTURE_PDF');
   }
   for (const filename of ['期末真题.md', '期中试卷.ZIP', '试卷.png']) {
@@ -23,4 +23,16 @@ it('按文档、压缩包和图片的文件名识别材料类型', () => {
     expect(inferMaterialType(filename)).toBe('QUIZ');
   }
   expect(inferMaterialType('第四周作业.zip')).toBe('ASSIGNMENT');
+});
+
+it('单张图片不再落成讲义，按文件名关键词归入题目类材料', () => {
+  // 图片由后端按对象头识别并走视觉模型转写题干，前端不再推断成 LECTURE_PDF。
+  for (const filename of ['photo.jpg', '截图.PNG', 'scan.jpeg', '示意图.webp', '记录.gif', '原图.bmp']) {
+    expect(inferMaterialType(filename)).not.toBe('LECTURE_PDF');
+  }
+  for (const filename of ['photo.jpg', '截图.PNG', 'scan.jpeg']) {
+    expect(inferMaterialType(filename)).toBe('PAST_EXAM');
+  }
+  expect(inferMaterialType('章节习题.png')).toBe('QUIZ');
+  expect(inferMaterialType('第四周作业.jpg')).toBe('ASSIGNMENT');
 });

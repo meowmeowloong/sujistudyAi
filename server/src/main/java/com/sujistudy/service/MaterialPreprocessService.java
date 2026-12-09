@@ -61,6 +61,7 @@ public class MaterialPreprocessService {
     private final String ffmpeg;
     private final String ffprobe;
     private ArchiveImportService archiveImportService;
+    private PdfPageRenderService pdfPageRenderService;
 
     public MaterialPreprocessService(MaterialMapper materialMapper, StorageProvider storageProvider,
                                      ExtractionService extractionService,
@@ -99,6 +100,11 @@ public class MaterialPreprocessService {
     @Autowired(required = false)
     void setArchiveImportService(ArchiveImportService archiveImportService) {
         this.archiveImportService = archiveImportService;
+    }
+
+    @Autowired(required = false)
+    void setPdfPageRenderService(PdfPageRenderService pdfPageRenderService) {
+        this.pdfPageRenderService = pdfPageRenderService;
     }
 
     public void requeue(Long materialId) {
@@ -147,7 +153,12 @@ public class MaterialPreprocessService {
                 preprocessVideo(material);
             } else {
                 if (archiveImportService != null) {
-                    archiveImportService.prepareUploadedArchive(material);
+                    ArchiveImportService.ArchivePrepareResult archive = archiveImportService.prepareUploadedArchive(material);
+                    if (archive.split()) {
+                        // 容器材料已拆分并删除，后续解析交给拆出的新材料。
+                        LOGGER.info("材料 {} 已拆分为 {} 份 Markdown 材料", materialId, archive.materialIds().size());
+                        return;
+                    }
                 }
                 if (type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE) {
                     markStage(materialId, STAGE_EXTRACT);
@@ -169,12 +180,21 @@ public class MaterialPreprocessService {
                 }
             }
             markReady(material);
+            schedulePageRender(material);
         } catch (RuntimeException exception) {
             if (attempt >= maxAttempts) {
                 markFailed(materialId, exception);
             }
             throw exception;
         }
+    }
+
+    // 解析完成后再异步出图，不放进事务，失败只记日志。
+    private void schedulePageRender(Material material) {
+        if (pdfPageRenderService == null || material.getMaterialType() == MaterialType.VIDEO) {
+            return;
+        }
+        pdfPageRenderService.renderPagesAsync(material.getId());
     }
 
     private void preprocessVideo(Material material) {

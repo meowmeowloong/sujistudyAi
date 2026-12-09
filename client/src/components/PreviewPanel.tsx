@@ -1,8 +1,9 @@
-import { ListVideo, Play, X } from 'lucide-react';
+import { ListVideo, MapPin, Play, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { listQuestions, parseLocator } from '../api';
+import { getMaterial, getMaterialMarkdown, listQuestions, parseLocator } from '../api';
 import type { Material, PackEvidence, Question } from '../api';
-import { errorMessage, evidenceKind, formatOptions, formatTime, locatorNumber, materialLocator, questionNumber } from '../lib/formatters';
+import { errorMessage, evidenceKind, formatOptions, formatTime, locatorNumber, questionNumber } from '../lib/formatters';
+import { isMarkdownTitle } from '../lib/materials';
 import { useVideoPreview } from '../lib/useMaterialPreview';
 import MaterialPagePreview from './MaterialPagePreview';
 import RichText from './RichText';
@@ -12,15 +13,40 @@ export type PreviewSelection =
   | { kind: 'material'; material: Material };
 type OpenSummary = (material: Material, trigger: HTMLButtonElement) => void;
 
-function QuestionPreview({ materialId, number, snippet, title }: {
+// 「材料 122 · 题号 13」这类内部标识不再作为界面标题。
+function isInternalLocator(value: string) {
+  return /^材料\s*\d+/.test(value.trim());
+}
+
+// 出处标题优先取材料真实标题，取不到才回退到「材料 <id>」。
+function useMaterialTitle(materialId: number | undefined): string | null {
+  const [title, setTitle] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (materialId === undefined) return;
+    const controller = new AbortController();
+    setTitle(null);
+    void getMaterial(materialId, controller.signal).then((material) => {
+      if (!controller.signal.aborted) setTitle(material.title);
+    }).catch(() => {
+      // 标题只影响文案，取不到时保留回退写法。
+    });
+    return () => controller.abort();
+  }, [materialId]);
+
+  return title;
+}
+
+function QuestionPreview({ materialId, number, snippet, baseTitle }: {
   materialId: number;
   number: string;
   snippet: string | null;
-  title: string;
+  baseTitle: string;
 }) {
   const [question, setQuestion] = useState<Question | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [locatedPage, setLocatedPage] = useState<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -40,9 +66,18 @@ function QuestionPreview({ materialId, number, snippet, title }: {
   }, [materialId, number, snippet]);
 
   const { options, fallback } = formatOptions(question?.optionsJson);
+  const pageNo = locatorNumber(question?.pageNo) ?? locatorNumber(question?.slideNo);
+
+  if (locatedPage !== null) {
+    return <MaterialPagePreview materialId={materialId} initialPage={locatedPage}
+      title={`${baseTitle} · 第 ${locatedPage} 页`} snippet={snippet} />;
+  }
 
   return <>
-    <h3>{title}</h3>
+    <h3>{`${baseTitle} · 第 ${number} 题`}</h3>
+    {pageNo ? <button type="button" className="preview-locate" onClick={() => setLocatedPage(pageNo)}>
+      <MapPin aria-hidden="true" /> 定位到第 {pageNo} 页
+    </button> : null}
     {loading && <p className="muted" role="status">正在加载题目…</p>}
     {error && <p className="error" role="alert">{error}</p>}
     <RichText text={question?.stem || snippet} />
@@ -131,17 +166,21 @@ function EvidencePreview({ evidence, title, onVideoSummary }: {
   const kind = evidenceKind(evidence.evType);
   const page = locatorNumber(locator.page) || locatorNumber(locator.slide);
   const number = questionNumber(locator.question);
+  const materialTitle = useMaterialTitle(materialId);
+  // 界面不再展示「材料 122 · 题号 13」这类内部标识：调用方给的标题可用就用，
+  // 否则取材料真实标题，都取不到才回退到「材料 <id>」。
+  const usableTitle = title && !isInternalLocator(title) ? title : null;
+  const baseTitle = usableTitle ?? materialTitle ?? (materialId === undefined ? '' : `材料 ${materialId}`);
   if (materialId && kind === 'page' && page) {
-    const heading = title && title !== materialLocator(evidence) ? title : `材料 ${materialId}`;
-    return <MaterialPagePreview materialId={materialId} initialPage={page} title={heading}
-      snippet={evidence.snippet} />;
+    return <MaterialPagePreview materialId={materialId} initialPage={page}
+      title={`${baseTitle || title || `材料 ${materialId}`} · 第 ${page} 页`} snippet={evidence.snippet} />;
   }
   if (materialId && kind === 'question' && number) {
     return <QuestionPreview materialId={materialId} number={number} snippet={evidence.snippet}
-      title={title ?? `材料 ${materialId} · 题号 ${number}`} />;
+      baseTitle={baseTitle || title || `材料 ${materialId}`} />;
   }
   if (materialId && kind === 'video') {
-    const videoTitle = title ?? `材料 ${materialId} · 视频`;
+    const videoTitle = baseTitle || title || `材料 ${materialId}`;
     return <VideoPreview materialId={materialId} start={locatorNumber(locator.startMs)}
       end={locatorNumber(locator.endMs)} title={videoTitle} snippet={evidence.snippet}
       onSummary={(trigger) => onVideoSummary({ id: materialId, title: videoTitle, materialType: 'VIDEO' }, trigger)} />;
@@ -152,10 +191,40 @@ function EvidencePreview({ evidence, title, onVideoSummary }: {
   </>;
 }
 
+function MarkdownPreview({ materialId, title }: { materialId: number; title: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setText(null);
+    setError('');
+    void getMaterialMarkdown(materialId, controller.signal).then((content) => {
+      if (!controller.signal.aborted) setText(content);
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(cause));
+    });
+    return () => controller.abort();
+  }, [materialId]);
+
+  return <>
+    <h3>{title}</h3>
+    {error && <p className="error" role="alert">{error}</p>}
+    {!error && text === null && <p className="muted" role="status">正在加载 Markdown…</p>}
+    {text !== null && <div className="preview-markdown" role="region" aria-label="Markdown 预览">
+      <RichText text={text} />
+    </div>}
+  </>;
+}
+
 function MaterialPreview({ material, onOpenSummary }: { material: Material; onOpenSummary: OpenSummary }) {
   if (material.materialType === 'VIDEO') {
     return <VideoPreview materialId={material.id} title={material.title}
       onSummary={(trigger) => onOpenSummary(material, trigger)} />;
+  }
+  // 纯文本类材料没有页面图，直接渲染 Markdown 正文。
+  if (isMarkdownTitle(material.title)) {
+    return <MarkdownPreview materialId={material.id} title={material.title} />;
   }
   return <MaterialPagePreview materialId={material.id} initialPage={1} title={material.title} />;
 }

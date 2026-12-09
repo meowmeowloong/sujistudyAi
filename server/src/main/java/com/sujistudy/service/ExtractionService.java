@@ -1,6 +1,8 @@
 package com.sujistudy.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.extract.DocxDocumentExtractor;
@@ -10,13 +12,16 @@ import com.sujistudy.extract.ExtractedBlock;
 import com.sujistudy.extract.MineruDocumentExtractor;
 import com.sujistudy.extract.PdfDocumentExtractor;
 import com.sujistudy.extract.PptxDocumentExtractor;
+import com.sujistudy.image.ImageTextRecognizer;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,7 +30,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +42,9 @@ public class ExtractionService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ExtractionService.class);
     private static final Pattern MARKDOWN_HEADING = Pattern.compile("^#{1,6}\\s+(.+?)(?:\\s+#+)?$");
+    private static final String BLOCK_IMAGE = "IMAGE";
+    private static final String BLOCK_PARAGRAPH = "PARAGRAPH";
+    private static final String IMAGE_NOT_RECOGNIZED = "图片中未识别到可读文字，请换一张更清晰的题干图片后重试";
 
     private final MaterialMapper materialMapper;
     private final MaterialBlockMapper materialBlockMapper;
@@ -42,12 +53,24 @@ public class ExtractionService {
     private final PptxDocumentExtractor pptxExtractor;
     private final DocxDocumentExtractor docxExtractor;
     private final MineruDocumentExtractor mineruExtractor;
+    private final ImageTextRecognizer imageTextRecognizer;
     private final String docParser;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ExtractionService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
                              StorageProvider storageProvider, PdfDocumentExtractor pdfExtractor,
                              PptxDocumentExtractor pptxExtractor, DocxDocumentExtractor docxExtractor,
                              MineruDocumentExtractor mineruExtractor,
+                             @Value("${SUJISTUDY_DOC_PARSER:mineru}") String docParser) {
+        this(materialMapper, materialBlockMapper, storageProvider, pdfExtractor, pptxExtractor, docxExtractor,
+                mineruExtractor, null, docParser);
+    }
+
+    @Autowired
+    public ExtractionService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
+                             StorageProvider storageProvider, PdfDocumentExtractor pdfExtractor,
+                             PptxDocumentExtractor pptxExtractor, DocxDocumentExtractor docxExtractor,
+                             MineruDocumentExtractor mineruExtractor, @Nullable ImageTextRecognizer imageTextRecognizer,
                              @Value("${SUJISTUDY_DOC_PARSER:mineru}") String docParser) {
         this.materialMapper = materialMapper;
         this.materialBlockMapper = materialBlockMapper;
@@ -56,6 +79,7 @@ public class ExtractionService {
         this.pptxExtractor = pptxExtractor;
         this.docxExtractor = docxExtractor;
         this.mineruExtractor = mineruExtractor;
+        this.imageTextRecognizer = imageTextRecognizer;
         this.docParser = docParser;
     }
 
@@ -83,6 +107,11 @@ public class ExtractionService {
         } catch (IOException exception) {
             throw new IllegalStateException("读取文档失败", exception);
         }
+        // 单张图片没有 PDF 页面结构，按对象头识别后走视觉模型转写题干。
+        // 先判二进制，避免「BMW…」这类文本开头被误当成 BMP 图片。
+        if (DocumentFormat.isBinary(document) && DocumentFormat.isImage(document)) {
+            return extractImage(materialId, objectKey, document);
+        }
         boolean textDocument = !DocumentFormat.supports(document) && !DocumentFormat.isBinary(document);
         DocumentExtractor.Extraction extraction = textDocument ? extractText(document) : extract(document);
 
@@ -102,6 +131,62 @@ public class ExtractionService {
                 .eq(Material::getId, materialId)
                 .set(Material::getPageCount, extraction.pageCount()));
         return new ExtractionResult(materialId, blocks.size(), extraction.pageCount());
+    }
+
+    // 图片材料固定一页：识别出的题干存文本块，原图存图片块，预览页据此显示第 1 页。
+    private ExtractionResult extractImage(Long materialId, String objectKey, byte[] document) {
+        if (imageTextRecognizer == null) {
+            throw new IllegalStateException("图片题干识别能力未启用，请检查视觉模型配置");
+        }
+        String contentType = DocumentFormat.imageContentType(document);
+        String text;
+        try {
+            Optional<String> recognized = imageTextRecognizer.recognize(document, contentType);
+            if (recognized.isEmpty() || recognized.get().isBlank()) {
+                throw new IllegalArgumentException(IMAGE_NOT_RECOGNIZED);
+            }
+            text = recognized.get();
+        } catch (IllegalArgumentException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            LOGGER.warn("材料 {} 图片题干识别失败", materialId, exception);
+            throw new IllegalStateException("图片题干识别失败，请稍后重试", exception);
+        }
+
+        List<MaterialBlock> blocks = new ArrayList<>();
+        blocks.add(materialBlock(materialId, BLOCK_PARAGRAPH, 0, text));
+        blocks.add(materialBlock(materialId, BLOCK_IMAGE, 1, imageMetadata(objectKey, document, contentType)));
+
+        materialBlockMapper.delete(Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, materialId));
+        materialBlockMapper.insert(blocks);
+        materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
+                .eq(Material::getId, materialId)
+                .set(Material::getPageCount, 1));
+        return new ExtractionResult(materialId, blocks.size(), 1);
+    }
+
+    private static MaterialBlock materialBlock(Long materialId, String blockType, int blockIndex, String text) {
+        MaterialBlock block = new MaterialBlock();
+        block.setMaterialId(materialId);
+        block.setBlockType(blockType);
+        block.setPageNo(1);
+        block.setBlockIndex(blockIndex);
+        block.setText(text);
+        return block;
+    }
+
+    private String imageMetadata(String objectKey, byte[] document, String contentType) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("pageNo", 1);
+        metadata.put("objectKey", objectKey);
+        metadata.put("contentType", contentType);
+        metadata.put("sizeBytes", document.length);
+        try {
+            return objectMapper.writeValueAsString(metadata);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("图片页面元数据序列化失败", exception);
+        }
     }
 
     public List<MaterialBlock> listBlocks(Long materialId) {

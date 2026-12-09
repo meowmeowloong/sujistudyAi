@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, MouseEvent } from 'react';
 import QRCode from 'qrcode';
+import { GlassSelect } from './GlassSelect';
 import { GraduationCap, LogOut, QrCode, RefreshCw, Search, ShieldCheck, Video, X } from 'lucide-react';
 import {
   fetchIlearnCaptchaBlob,
@@ -1117,11 +1118,15 @@ export default function IlearnImportModal({
       {!checkingSession && step === 'browse' && <div className="ilearn-browse">
         <div className="ilearn-term-bar">
           <label htmlFor={`${id}-term`}>学期</label>
-          <select id={`${id}-term`} value={selectedTermId} disabled={termsLoading || importing || terms.length === 0}
-            onChange={(event) => setSelectedTermId(event.target.value)}>
-            {terms.length === 0 ? <option value="">{termsLoading ? '正在加载学期…' : '暂无可选学期'}</option>
-              : terms.map((term) => <option key={term.id} value={term.id}>{term.label || term.name}</option>)}
-          </select>
+          <GlassSelect
+            id={`${id}-term`}
+            aria-label="学期"
+            value={selectedTermId}
+            disabled={termsLoading || importing || terms.length === 0}
+            placeholder={termsLoading ? '正在加载学期…' : '暂无可选学期'}
+            options={terms.map((term) => ({ value: term.id, label: term.label || term.name }))}
+            onChange={(value) => setSelectedTermId(value)}
+          />
           <button type="button" className="button-small" disabled={termsLoading || importing}
             onClick={() => setTermsReloadKey((value) => value + 1)}>
             <RefreshCw aria-hidden="true" />刷新学期

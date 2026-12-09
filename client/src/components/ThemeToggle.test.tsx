@@ -36,23 +36,26 @@ it('sets and restores explicit themes and follows system changes only in system 
   const media = Object.assign(new EventTarget(), { matches: false, media: '(prefers-color-scheme: dark)' });
   vi.spyOn(window, 'matchMedia').mockReturnValue(media as unknown as MediaQueryList);
   const { unmount } = render(<ThemeToggle />);
-  const toggle = screen.getByRole('combobox', { name: '外观主题' });
-  expect(toggle).toHaveValue('system');
+  const toggle = screen.getByRole('button', { name: '外观主题' });
+  expect(toggle).toHaveTextContent('跟随系统');
   expect(document.documentElement).toHaveAttribute('data-theme', 'light');
   act(() => {
     media.matches = true;
     media.dispatchEvent(new Event('change'));
   });
   expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
-  fireEvent.change(toggle, { target: { value: 'light' } });
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('option', { name: '浅色' }));
   expect(localStorage.getItem('sujistudy.theme')).toBe('light');
   expect(document.documentElement).toHaveAttribute('data-theme', 'light');
   act(() => media.dispatchEvent(new Event('change')));
   expect(document.documentElement).toHaveAttribute('data-theme', 'light');
   unmount();
   render(<ThemeToggle />);
-  expect(screen.getByRole('combobox', { name: '外观主题' })).toHaveValue('light');
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'dark' } });
+  const restored = screen.getByRole('button', { name: '外观主题' });
+  expect(restored).toHaveTextContent('浅色');
+  fireEvent.click(restored);
+  fireEvent.click(screen.getByRole('option', { name: '深色' }));
   expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
 });
 

@@ -1,9 +1,12 @@
 package com.sujistudy.controller;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.sujistudy.auth.AuthFilter;
 import com.sujistudy.auth.TokenService;
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.Material;
+import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.entity.User;
 import com.sujistudy.extract.DocumentFormat;
 import com.sujistudy.mapper.MaterialBlockMapper;
@@ -15,6 +18,7 @@ import com.sujistudy.storage.MinioStorageProvider;
 import com.sujistudy.storage.StorageProvider;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MinioClient;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,6 +78,7 @@ class MaterialPreviewControllerTest {
 
     @BeforeEach
     void setUp() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"), MaterialBlock.class);
         UserContext.set(1L);
         controller = new MaterialPreviewController(materialService, materialBlockMapper, storageProvider);
     }
@@ -525,6 +530,140 @@ class MaterialPreviewControllerTest {
                 .thenReturn("http://127.0.0.1:9000/sujistudy/materials/1/x?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig");
         assertEquals("/sujistudy/materials/1/x?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sig",
                 provider.internalPresignedPath("materials/1/x", Duration.ofSeconds(300)));
+    }
+
+    @Test
+    void servesRenderedPageFromJsonMetadata() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(imageBlock(
+                "{\"pageNo\":2,\"objectKey\":\"materials/1/pages/page-2.png\"}"));
+        byte[] png = {1, 2, 3, 4};
+        when(storageProvider.getObject("materials/1/pages/page-2.png"))
+                .thenReturn(new ByteArrayInputStream(png));
+
+        ResponseEntity<byte[]> response = controller.page(1L, 2);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(MediaType.IMAGE_PNG, response.getHeaders().getContentType());
+        assertArrayEquals(png, response.getBody());
+        verify(materialService).requireOwned(1L, 1L);
+    }
+
+    @Test
+    void fallsBackToRelativeObjectKeyWhenBlockTextIsPlainPath() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(imageBlock("images/page_0_image_0.jpg"));
+        byte[] png = {9, 8, 7};
+        when(storageProvider.getObject("materials/1/images/page_0_image_0.jpg"))
+                .thenReturn(new ByteArrayInputStream(png));
+
+        ResponseEntity<byte[]> response = controller.page(1L, 1);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertArrayEquals(png, response.getBody());
+        verify(storageProvider).getObject("materials/1/images/page_0_image_0.jpg");
+    }
+
+    @Test
+    void normalizesBackslashAndLeadingSlashInPlainPath() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(imageBlock("\\images\\page_1.jpg"));
+        when(storageProvider.getObject("materials/1/images/page_1.jpg"))
+                .thenReturn(new ByteArrayInputStream(new byte[]{5}));
+
+        assertEquals(HttpStatus.OK, controller.page(1L, 1).getStatusCode());
+        verify(storageProvider).getObject("materials/1/images/page_1.jpg");
+    }
+
+    @Test
+    void reportsMissingPageObjectWithPageNumberAndKey() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(imageBlock("images/missing.jpg"));
+        when(storageProvider.getObject("materials/1/images/missing.jpg"))
+                .thenThrow(new IllegalStateException("对象不存在"));
+
+        MaterialNotFoundException exception =
+                assertThrows(MaterialNotFoundException.class, () -> controller.page(1L, 3));
+
+        assertEquals("页面图片缺失：第 3 页对象 materials/1/images/missing.jpg 无法读取", exception.getMessage());
+    }
+
+    @Test
+    void rejectsPageWithoutImageBlock() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(null);
+
+        MaterialNotFoundException exception =
+                assertThrows(MaterialNotFoundException.class, () -> controller.page(1L, 4));
+
+        assertEquals("页面未渲染：第 4 页没有图片块", exception.getMessage());
+    }
+
+    @Test
+    void rejectsTraversalInsidePlainImagePath() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        when(materialBlockMapper.selectOne(any())).thenReturn(imageBlock("../secret.png"));
+
+        assertThrows(MaterialNotFoundException.class, () -> controller.page(1L, 1));
+        verify(storageProvider, never()).getObject(anyString());
+    }
+
+    @Test
+    void pageTextReturnsNonImageBlocksInIndexOrder() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        MaterialBlock title = textBlock("TITLE", 0, "第一章 绪论");
+        MaterialBlock paragraph = textBlock("PARAGRAPH", 1, "正文内容");
+        when(materialBlockMapper.selectList(any())).thenReturn(java.util.List.of(title, paragraph));
+
+        MaterialPreviewController.PageText pageText = controller.pageText(1L, 2);
+
+        assertEquals(1L, pageText.materialId());
+        assertEquals(2, pageText.pageNo());
+        assertEquals(2, pageText.blocks().size());
+        assertEquals("TITLE", pageText.blocks().get(0).type());
+        assertEquals("第一章 绪论", pageText.blocks().get(0).text());
+        assertEquals("PARAGRAPH", pageText.blocks().get(1).type());
+        verify(materialService).requireOwned(1L, 1L);
+    }
+
+    @Test
+    void pageTextTruncatesEachBlockTo4000CodePointsAndSkipsBlankText() {
+        when(materialService.requireOwned(1L, 1L)).thenReturn(material(MaterialType.LECTURE_PDF));
+        MaterialBlock longBlock = textBlock("PARAGRAPH", 0, "😀".repeat(4001));
+        MaterialBlock blankBlock = textBlock("PARAGRAPH", 1, "   ");
+        when(materialBlockMapper.selectList(any())).thenReturn(java.util.List.of(longBlock, blankBlock));
+
+        MaterialPreviewController.PageText pageText = controller.pageText(1L, 1);
+
+        assertEquals(1, pageText.blocks().size());
+        assertEquals("😀".repeat(4000), pageText.blocks().get(0).text());
+    }
+
+    @Test
+    void pageTextRequiresOwnership() {
+        when(materialService.requireOwned(9L, 1L)).thenThrow(new MaterialNotFoundException("材料不存在"));
+
+        assertThrows(MaterialNotFoundException.class, () -> controller.pageText(9L, 1));
+        verifyNoInteractions(materialBlockMapper);
+    }
+
+    private MaterialBlock imageBlock(String text) {
+        MaterialBlock block = new MaterialBlock();
+        block.setMaterialId(1L);
+        block.setBlockType("IMAGE");
+        block.setPageNo(1);
+        block.setText(text);
+        return block;
+    }
+
+    private MaterialBlock textBlock(String type, int index, String text) {
+        MaterialBlock block = new MaterialBlock();
+        block.setMaterialId(1L);
+        block.setBlockType(type);
+        block.setPageNo(1);
+        block.setBlockIndex(index);
+        block.setText(text);
+        return block;
     }
 
     private Material material(MaterialType type) {

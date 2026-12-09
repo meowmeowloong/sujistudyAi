@@ -1,3 +1,4 @@
+import { clearLocalSlides, revokeLocalSlide } from './lib/localSlideCache';
 import { clearLocalVideos, revokeLocalVideo } from './lib/localVideoCache';
 
 export interface User {
@@ -349,6 +350,8 @@ export interface Question {
   optionsJson: string | null;
   answer: string | null;
   section: string | null;
+  pageNo?: number | null;
+  slideNo?: number | null;
 }
 
 export interface MockQuestion {
@@ -578,7 +581,10 @@ export function setToken(token: string | null, previewToken?: string | null, { k
   else window.localStorage.removeItem(tokenKey);
   session = { token, key: sameWorkspace ? previous.key : previous.key + 1 };
   if (token && previewToken) rememberPreviewToken(session, previewToken);
-  if (!token || (previous.token && !sameWorkspace)) clearLocalVideos();
+  if (!token || (previous.token && !sameWorkspace)) {
+    clearLocalVideos();
+    clearLocalSlides();
+  }
   window.dispatchEvent(new Event(tokenEvent));
 }
 
@@ -587,6 +593,7 @@ export function subscribeToToken(listener: () => void) {
     if (event.storageArea === window.localStorage && (event.key === tokenKey || event.key === null)) {
       getSession();
       clearLocalVideos();
+      clearLocalSlides();
       listener();
     }
   }
@@ -850,6 +857,20 @@ export function testModelSlotConfig(capability: ModelCapability, config: ModelSl
   });
 }
 
+export interface ModelListResult {
+  ok: boolean;
+  models: string[];
+  message: string;
+}
+
+export function listModelSlotModels(config: { capability?: ModelCapability; baseUrl: string; apiKey?: string }) {
+  return request<ModelListResult>(`${llmConfigUrl}/models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+}
+
 function previewTokenExpiry(token?: string) {
   const payload = token?.split('.')[1];
   if (!payload) return undefined;
@@ -902,6 +923,32 @@ export function materialPreviewUrl(materialId: number, page?: number) {
   return token ? `${path}?${new URLSearchParams({ access_token: token })}` : path;
 }
 
+export interface PageTextBlock {
+  type: string;
+  text: string;
+}
+
+export interface PageText {
+  materialId: number;
+  pageNo: number;
+  blocks: PageTextBlock[];
+}
+
+// 页面图片缺失时读取该页解析文本，凭证与图片地址一致。
+export function getMaterialPageText(materialId: number, page: number, signal?: AbortSignal) {
+  const token = getPreviewToken();
+  const query = token ? `?${new URLSearchParams({ access_token: token })}` : '';
+  return request<PageText>(`/api/materials/${materialId}/pages/${page}/text${query}`, { signal, cache: 'no-store' });
+}
+
+// Markdown 材料没有页面图，直接取正文渲染。
+export async function getMaterialMarkdown(materialId: number, signal?: AbortSignal) {
+  const token = getPreviewToken();
+  const query = token ? `?${new URLSearchParams({ access_token: token })}` : '';
+  const response = await sendRequest(`/api/materials/${materialId}/content${query}`, { signal, cache: 'no-store' });
+  return response.text();
+}
+
 export function listMaterials(signal?: AbortSignal) {
   return request<Material[]>('/api/materials', { signal });
 }
@@ -921,6 +968,7 @@ export function getMaterial(materialId: number, signal?: AbortSignal) {
 export async function deleteMaterial(materialId: number): Promise<void> {
   await request<void>(`/api/materials/${materialId}`, { method: 'DELETE' });
   revokeLocalVideo(materialId);
+  revokeLocalSlide(materialId);
 }
 
 export function getVideoSummary(materialId: number, signal?: AbortSignal) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { GlassSelect } from './GlassSelect';
 import type { FormEvent, KeyboardEvent } from 'react';
 import {
   ArrowLeft,
@@ -666,15 +667,17 @@ export default function AdminConsole({
                   </div>
                   <div>
                     <label htmlFor={`${id}-create-role`}>角色</label>
-                    <select
+                    <GlassSelect
                       id={`${id}-create-role`}
+                      aria-label="角色"
                       value={createRole}
                       disabled={creating}
-                      onChange={(event) => setCreateRole(event.target.value as 'USER' | 'ADMIN')}
-                    >
-                      <option value="USER">普通用户（USER）</option>
-                      <option value="ADMIN">管理员（ADMIN）</option>
-                    </select>
+                      options={[
+                        { value: 'USER', label: '普通用户（USER）' },
+                        { value: 'ADMIN', label: '管理员（ADMIN）' },
+                      ]}
+                      onChange={(value) => setCreateRole(value as 'USER' | 'ADMIN')}
+                    />
                   </div>
                   <div>
                     <label htmlFor={`${id}-create-quota`}>每日限额覆盖（可选）</label>
@@ -826,17 +829,17 @@ export default function AdminConsole({
                               </div>
                             </td>
                             <td>
-                              <select
+                              <GlassSelect
                                 className="admin-role-select"
                                 aria-label={`${user.username} 角色`}
                                 value={user.role}
                                 disabled={rowBusy || isSelf}
-                                title={isSelf ? '不能更改当前登录管理员的角色' : undefined}
-                                onChange={(event) => void changeUserRole(user, event.target.value as 'USER' | 'ADMIN')}
-                              >
-                                <option value="USER">普通用户</option>
-                                <option value="ADMIN">管理员</option>
-                              </select>
+                                options={[
+                                  { value: 'USER', label: '普通用户' },
+                                  { value: 'ADMIN', label: '管理员' },
+                                ]}
+                                onChange={(value) => void changeUserRole(user, value as 'USER' | 'ADMIN')}
+                              />
                             </td>
                             <td>
                               <span className={`badge ${active ? 'badge-done' : 'badge-failed'}`}>
@@ -964,33 +967,37 @@ export default function AdminConsole({
                   <h2>系统运行与注册规则</h2>
 
                   <label htmlFor={`${id}-deploy-mode`}>部署形态</label>
-                  <select
+                  <GlassSelect
                     id={`${id}-deploy-mode`}
+                    aria-label="部署形态"
                     value={deployMode}
                     disabled={savingSettings}
-                    onChange={(event) => {
-                      setDeployMode(event.target.value as 'local' | 'cloud');
+                    options={[
+                      { value: 'local', label: '本地个人版（免限额、开放本地录播导入）' },
+                      { value: 'cloud', label: '云端多用户版（启用每日额度与注册管理）' },
+                    ]}
+                    onChange={(value) => {
+                      setDeployMode(value as 'local' | 'cloud');
                       setSettingsNotice('');
                     }}
-                  >
-                    <option value="local">本地个人版（免限额、开放本地录播导入）</option>
-                    <option value="cloud">云端多用户版（启用每日额度与注册管理）</option>
-                  </select>
+                  />
 
                   <label htmlFor={`${id}-reg-mode`}>注册模式</label>
-                  <select
+                  <GlassSelect
                     id={`${id}-reg-mode`}
+                    aria-label="注册模式"
                     value={registrationMode}
                     disabled={savingSettings}
-                    onChange={(event) => {
-                      setRegistrationMode(event.target.value as 'off' | 'open' | 'jlu-email');
+                    options={[
+                      { value: 'jlu-email', label: '邮箱注册（邮件验证码）' },
+                      { value: 'open', label: '开放注册' },
+                      { value: 'off', label: '关闭注册' },
+                    ]}
+                    onChange={(value) => {
+                      setRegistrationMode(value as 'off' | 'open' | 'jlu-email');
                       setSettingsNotice('');
                     }}
-                  >
-                    <option value="jlu-email">邮箱注册（邮件验证码）</option>
-                    <option value="open">开放注册</option>
-                    <option value="off">关闭注册</option>
-                  </select>
+                  />
 
                   <label htmlFor={`${id}-allowed-domains`}>允许邮箱域名（英文逗号分隔，留空表示不限制）</label>
                   <input

@@ -14,6 +14,7 @@ import com.sujistudy.extract.ExtractedBlock;
 import com.sujistudy.extract.MineruDocumentExtractor;
 import com.sujistudy.extract.PdfDocumentExtractor;
 import com.sujistudy.extract.PptxDocumentExtractor;
+import com.sujistudy.image.ImageTextRecognizer;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.model.MaterialType;
@@ -52,6 +53,7 @@ class ExtractionServiceTest {
     private final PptxDocumentExtractor pptxExtractor = mock(PptxDocumentExtractor.class);
     private final DocxDocumentExtractor docxExtractor = mock(DocxDocumentExtractor.class);
     private final MineruDocumentExtractor mineruExtractor = mock(MineruDocumentExtractor.class);
+    private final ImageTextRecognizer imageTextRecognizer = mock(ImageTextRecognizer.class);
     private final Material material = new Material();
 
     @BeforeEach
@@ -162,6 +164,47 @@ class ExtractionServiceTest {
         verifyNoInteractions(materialBlockMapper, mineruExtractor, pdfExtractor, pptxExtractor, docxExtractor);
     }
 
+    @Test
+    void recognizesSingleJpegImageAsOnePageQuestion() {
+        byte[] jpeg = jpegBytes();
+        when(storageProvider.getObject(OBJECT_KEY)).thenReturn(new ByteArrayInputStream(jpeg));
+        when(imageTextRecognizer.recognize(any(byte[].class), any()))
+                .thenReturn(java.util.Optional.of("1. 以下哪个协议提供可靠传输？\nA. TCP\nB. UDP"));
+
+        ExtractionService.ExtractionResult result = service("mineru").extract(MATERIAL_ID);
+
+        assertThat(result).isEqualTo(new ExtractionService.ExtractionResult(MATERIAL_ID, 2, 1));
+        verify(imageTextRecognizer).recognize(any(byte[].class), org.mockito.ArgumentMatchers.eq("image/jpeg"));
+        verifyNoInteractions(mineruExtractor, pdfExtractor, pptxExtractor, docxExtractor);
+        assertThat(insertedBlocks()).extracting(MaterialBlock::getBlockType, MaterialBlock::getPageNo)
+                .containsExactly(tuple("PARAGRAPH", 1), tuple("IMAGE", 1));
+        assertThat(insertedBlocks().get(0).getText()).contains("可靠传输");
+        assertThat(insertedBlocks().get(1).getText()).contains("\"objectKey\"").contains(OBJECT_KEY);
+    }
+
+    @Test
+    void failsClearlyWhenImageHasNoRecognizableText() {
+        when(storageProvider.getObject(OBJECT_KEY)).thenReturn(new ByteArrayInputStream(jpegBytes()));
+        when(imageTextRecognizer.recognize(any(byte[].class), any())).thenReturn(java.util.Optional.empty());
+
+        assertThatThrownBy(() -> service("mineru").extract(MATERIAL_ID))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("图片中未识别到可读文字");
+        verifyNoInteractions(materialBlockMapper, mineruExtractor, pdfExtractor);
+    }
+
+    @Test
+    void rejectsImageWhenVisionModelCallFails() {
+        when(storageProvider.getObject(OBJECT_KEY)).thenReturn(new ByteArrayInputStream(jpegBytes()));
+        when(imageTextRecognizer.recognize(any(byte[].class), any()))
+                .thenThrow(new IllegalStateException("调用 Magpie 图片题干转写失败"));
+
+        assertThatThrownBy(() -> service("mineru").extract(MATERIAL_ID))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("图片题干识别失败");
+        verifyNoInteractions(materialBlockMapper);
+    }
+
     private List<MaterialBlock> insertedBlocks() {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MaterialBlock>> blocks = ArgumentCaptor.forClass(List.class);
@@ -171,6 +214,10 @@ class ExtractionServiceTest {
 
     private ExtractionService service(String parser) {
         return new ExtractionService(materialMapper, materialBlockMapper, storageProvider,
-                pdfExtractor, pptxExtractor, docxExtractor, mineruExtractor, parser);
+                pdfExtractor, pptxExtractor, docxExtractor, mineruExtractor, imageTextRecognizer, parser);
+    }
+
+    private static byte[] jpegBytes() {
+        return new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0};
     }
 }

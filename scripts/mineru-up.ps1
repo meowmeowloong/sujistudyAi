@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $kit = Join-Path $root 'tools\mineru\.venv\Scripts\mineru-kit.exe'

@@ -63,10 +63,11 @@ describe('材料上传', () => {
     });
 
     const [lecture, slides, video] = screen.getAllByRole('listitem');
-    expect(within(lecture).getByLabelText('材料类型')).toHaveValue('LECTURE_PDF');
-    expect(within(slides).getByLabelText('材料类型')).toHaveValue('SLIDE');
-    expect(within(video).getByLabelText('材料类型')).toHaveValue('VIDEO');
-    fireEvent.change(within(lecture).getByLabelText('材料类型'), { target: { value: 'PAST_EXAM' } });
+    expect(within(lecture).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
+    expect(within(slides).getByRole('button', { name: '材料类型' })).toHaveTextContent('课件');
+    expect(within(video).getByRole('button', { name: '材料类型' })).toHaveTextContent('视频');
+    fireEvent.click(within(lecture).getByRole('button', { name: '材料类型' }));
+    fireEvent.click(within(lecture).getByRole('option', { name: '真题' }));
     fireEvent.change(within(lecture).getByLabelText('标题'), { target: { value: '期末真题' } });
     fireEvent.click(screen.getByRole('button', { name: '上传 3 个文件' }));
 
@@ -92,13 +93,14 @@ describe('材料上传', () => {
     });
 
     const [notes, archive, image, unknown] = screen.getAllByRole('listitem');
-    expect(within(notes).getByLabelText('材料类型')).toHaveValue('LECTURE_PDF');
-    expect(within(archive).getByLabelText('材料类型')).toHaveValue('PAST_EXAM');
-    expect(within(image).getByLabelText('材料类型')).toHaveValue('QUIZ');
-    expect(within(unknown).getByLabelText('材料类型')).toHaveValue('LECTURE_PDF');
+    expect(within(notes).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
+    expect(within(archive).getByRole('button', { name: '材料类型' })).toHaveTextContent('真题');
+    expect(within(image).getByRole('button', { name: '材料类型' })).toHaveTextContent('习题与测验');
+    expect(within(unknown).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
     expect(within(unknown).getByText(/请核对.*可切换/)).toBeVisible();
-    fireEvent.change(within(unknown).getByLabelText('材料类型'), { target: { value: 'SLIDE' } });
-    expect(within(unknown).getByLabelText('材料类型')).toHaveValue('SLIDE');
+    fireEvent.click(within(unknown).getByRole('button', { name: '材料类型' }));
+    fireEvent.click(within(unknown).getByRole('option', { name: '课件' }));
+    expect(within(unknown).getByRole('button', { name: '材料类型' })).toHaveTextContent('课件');
   });
 
   it('一个文件分片失败时继续上传其余文件，随后从原会话续传', async () => {

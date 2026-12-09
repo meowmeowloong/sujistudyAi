@@ -71,12 +71,15 @@ public class QuestionExtractionService {
         }
 
         byte[] document = null;
-        String text = joinText(listBlocks(materialId));
+        List<MaterialBlock> blocks = listBlocks(materialId);
+        String text = joinText(blocks);
         if (text.isBlank()) {
             document = readObject(objectKey);
-            if (DocumentFormat.supports(document)) {
+            if (DocumentFormat.supports(document) || DocumentFormat.isImage(document)) {
+                // 图片材料由抽取服务调用视觉模型转写题干，这里只重新读取文本块。
                 extractionService.extract(materialId);
-                text = joinText(listBlocks(materialId));
+                blocks = listBlocks(materialId);
+                text = joinText(blocks);
             } else if (DocumentFormat.isBinary(document)) {
                 DocumentFormat.detect(document);
             } else {
@@ -91,22 +94,25 @@ public class QuestionExtractionService {
             if (DocumentFormat.supports(document)
                     && DocumentFormat.detect(document) == DocumentFormat.PPTX) {
                 pptxImageTextService.recognize(materialId, document, material.getMaterialType());
-                text = joinText(listBlocks(materialId));
+                blocks = listBlocks(materialId);
+                text = joinText(blocks);
             }
         }
 
         if (text.isBlank()) {
             throw new IllegalArgumentException("未从文档中提取到文本，请检查扫描件或加密文件");
         }
-        return replaceQuestions(materialId, material, text);
+        return replaceQuestions(materialId, material, text, blocks);
     }
 
     QuestionExtractionResult extractExamplesFromBlocks(Material material) {
         Long materialId = material.getId();
-        return replaceQuestions(materialId, material, joinText(listBlocks(materialId)));
+        List<MaterialBlock> blocks = listBlocks(materialId);
+        return replaceQuestions(materialId, material, joinText(blocks), blocks);
     }
 
-    private QuestionExtractionResult replaceQuestions(Long materialId, Material material, String text) {
+    private QuestionExtractionResult replaceQuestions(Long materialId, Material material, String text,
+                                                      List<MaterialBlock> blocks) {
         MaterialType type = material.getMaterialType();
         boolean exampleSource = type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE;
         List<ExtractedQuestion> questions = exampleSource ? findExamples(text) : heuristicQuestionExtractor.extract(text);
@@ -123,6 +129,7 @@ public class QuestionExtractionService {
             }
             questionMapper.delete(Wrappers.<Question>lambdaQuery().eq(Question::getMaterialId, materialId));
             for (ExtractedQuestion extracted : questions) {
+                MaterialBlock anchor = anchorBlock(blocks, extracted);
                 Question question = new Question();
                 question.setMaterialId(materialId);
                 question.setSourceType(type == MaterialType.VIDEO ? null : type);
@@ -131,8 +138,10 @@ public class QuestionExtractionService {
                 question.setSection(extracted.section());
                 question.setStem(extracted.stem());
                 question.setAnswer(extracted.answer());
-                question.setPageNo(extracted.pageNo());
-                question.setSlideNo(extracted.slideNo());
+                question.setPageNo(extracted.pageNo() != null ? extracted.pageNo()
+                        : anchor == null ? null : anchor.getPageNo());
+                question.setSlideNo(extracted.slideNo() != null ? extracted.slideNo()
+                        : anchor == null ? null : anchor.getSlideNo());
                 question.setBlockIndex(extracted.blockIndex());
                 try {
                     question.setOptionsJson(extracted.options().isEmpty()
@@ -156,6 +165,37 @@ public class QuestionExtractionService {
                         .count() == MIN_EXAMPLE_STEM_LENGTH)
                 .toList();
         return examples.size() >= MIN_EXAMPLE_COUNT ? examples : List.of();
+    }
+
+    // 题干落在哪个文本块，就用该块的页号与幻灯片号定位原文。
+    private static MaterialBlock anchorBlock(List<MaterialBlock> blocks, ExtractedQuestion question) {
+        String stem = question.stem();
+        if (stem == null || stem.isBlank()) {
+            return null;
+        }
+        String target = stem.strip();
+        for (MaterialBlock block : blocks) {
+            String text = block.getText();
+            if (text == null || text.isBlank()) {
+                continue;
+            }
+            if (text.contains(target)) {
+                return block;
+            }
+        }
+        // 题干跨块拼接时按首行匹配。
+        int newline = target.indexOf('\n');
+        if (newline > 0) {
+            String firstLine = target.substring(0, newline).strip();
+            if (!firstLine.isEmpty()) {
+                for (MaterialBlock block : blocks) {
+                    if (block.getText() != null && block.getText().contains(firstLine)) {
+                        return block;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public List<Question> listQuestions(Long materialId) {

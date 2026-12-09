@@ -45,6 +45,7 @@ class MaterialPreprocessServiceTest {
     private final VideoSummaryService summaryService = mock(VideoSummaryService.class);
     private final PreprocessProducer producer = mock(PreprocessProducer.class);
     private final MaterialIndexService indexService = mock(MaterialIndexService.class);
+    private final PdfPageRenderService pdfPageRenderService = mock(PdfPageRenderService.class);
     private final MaterialPreprocessService service = spy(new MaterialPreprocessService(materialMapper, storageProvider,
             extractionService, questionExtractionService, transcriptionService, frameOcrService, summaryService, producer,
             indexService, 3, "ffmpeg", "ffprobe"));
@@ -61,6 +62,7 @@ class MaterialPreprocessServiceTest {
         material.setStatus(MaterialPreprocessService.STATUS_FAILED);
         material.setPreprocessError("上一次失败");
         when(materialMapper.selectById(MATERIAL_ID)).thenReturn(material);
+        service.setPdfPageRenderService(pdfPageRenderService);
     }
 
     @Test
@@ -323,6 +325,29 @@ class MaterialPreprocessServiceTest {
                 .containsExactlyInAnyOrder(MaterialPreprocessService.STATUS_FAILED, "预处理入队失败，请重试");
     }
 
+    @Test
+    void processSchedulesPageRenderAfterDocumentBecomesReady() {
+        material.setMaterialType(MaterialType.LECTURE_PDF);
+        when(extractionService.extract(MATERIAL_ID))
+                .thenReturn(new ExtractionService.ExtractionResult(MATERIAL_ID, 1, 3));
+
+        service.process(MATERIAL_ID);
+
+        var order = inOrder(materialMapper, pdfPageRenderService);
+        order.verify(materialMapper, times(4)).update(isNull(), any());
+        order.verify(pdfPageRenderService).renderPagesAsync(MATERIAL_ID);
+    }
+
+    @Test
+    void processSkipsPageRenderForVideo() {
+        mockVideoProbe("mp4", "h264", true);
+        when(transcriptionService.hasSegments(MATERIAL_ID)).thenReturn(true);
+
+        service.process(MATERIAL_ID);
+
+        verify(pdfPageRenderService, never()).renderPagesAsync(anyLong());
+    }
+
     private void mockVideoProbe(String format, String codec, boolean hasAudio) {
         material.setMaterialType(MaterialType.VIDEO);
         when(storageProvider.getObject(material.getObjectKey()))
@@ -336,7 +361,7 @@ class MaterialPreprocessServiceTest {
 
     private String prepareGbkArchive() throws IOException {
         service.setArchiveImportService(new ArchiveImportService(materialMapper, mock(MaterialBlockMapper.class),
-                storageProvider, new ArchiveContentProcessor()));
+                storageProvider, new ArchiveContentProcessor(), mock(MaterialService.class)));
         String sourceKey = material.getObjectKey();
         byte[] zip = ArchiveImportServiceTest.chineseArchive(Charset.forName("GBK"),
                 "# 试卷\n1. 请说明线程与进程的区别。", null);

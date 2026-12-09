@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
+import { GlassSelect } from './GlassSelect';
 import { Cloud, Laptop, ShieldCheck, Sparkles } from 'lucide-react';
 import { ApiError, initializeSystem } from '../api';
 import type {
@@ -450,20 +451,22 @@ export default function SetupWizard({
             <div className="setup-step-content">
               <div className="account-form">
                 <label htmlFor={`${id}-reg-mode`}>注册策略</label>
-                <select
+                <GlassSelect
                   id={`${id}-reg-mode`}
                   name="registrationMode"
+                  aria-label="注册策略"
                   value={registrationMode}
                   disabled={submitting}
-                  onChange={(event) => {
-                    setRegistrationMode(event.target.value as RegistrationMode);
+                  options={[
+                    { value: 'jlu-email', label: '邮箱注册（邮件验证码）' },
+                    { value: 'open', label: '开放注册（用户名注册）' },
+                    { value: 'off', label: '关闭注册（仅管理员新建用户）' },
+                  ]}
+                  onChange={(value) => {
+                    setRegistrationMode(value as RegistrationMode);
                     setError('');
                   }}
-                >
-                  <option value="jlu-email">邮箱注册（邮件验证码）</option>
-                  <option value="open">开放注册（用户名注册）</option>
-                  <option value="off">关闭注册（仅管理员新建用户）</option>
-                </select>
+                />
 
                 <label htmlFor={`${id}-domains`}>允许邮箱域名（英文逗号分隔）</label>
                 <input

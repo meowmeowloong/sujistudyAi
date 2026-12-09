@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { listAdminAuditLogs } from '../api';
 import type { AdminAuditPage } from '../api';
 import { errorMessage } from '../lib/formatters';
+import { GlassSelect } from './GlassSelect';
 
 const actions: Record<string, string> = {
   SETTINGS_UPDATED: '修改系统设置',
@@ -56,10 +57,15 @@ export default function AdminAuditLog() {
   return <>
     <form className="panel admin-search-form admin-audit-filters" onSubmit={filterLogs}>
       <label>动作类型
-        <select value={filters.action} onChange={(event) => setFilters({ ...filters, action: event.target.value })}>
-          <option value="">全部动作</option>
-          {Object.entries(actions).map(([action, label]) => <option key={action} value={action}>{label}</option>)}
-        </select>
+        <GlassSelect
+          aria-label="动作类型"
+          value={filters.action}
+          options={[
+            { value: '', label: '全部动作' },
+            ...Object.entries(actions).map(([action, label]) => ({ value: action, label })),
+          ]}
+          onChange={(value) => setFilters({ ...filters, action: value })}
+        />
       </label>
       <label>开始日期
         <input type="date" value={filters.from} max={filters.to || undefined}

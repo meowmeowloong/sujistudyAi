@@ -7,6 +7,7 @@ import com.sujistudy.llm.LlmConfigService.AllConfigView;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.llm.ModelConnectivityService;
 import com.sujistudy.llm.ModelConnectivityService.ConnectivityResult;
+import com.sujistudy.llm.ModelConnectivityService.ModelsResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -68,6 +69,11 @@ public class LlmConfigController {
                 request.baseUrl(), request.model(), request.apiKey());
     }
 
+    @PostMapping("/models")
+    public ModelsResult listModels(@RequestBody ModelsRequest request) {
+        return connectivity.listModels(UserContext.require(), request.baseUrl(), request.apiKey(), request.capability());
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, String> invalidArgument(IllegalArgumentException exception) {
@@ -79,6 +85,14 @@ public class LlmConfigController {
         @Override
         public String toString() {
             return "SaveRequest[baseUrl=" + baseUrl + ", model=" + model + "]";
+        }
+    }
+
+    public record ModelsRequest(String baseUrl, @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String apiKey,
+            String capability) {
+        @Override
+        public String toString() {
+            return "ModelsRequest[baseUrl=" + baseUrl + ", capability=" + capability + "]";
         }
     }
 }

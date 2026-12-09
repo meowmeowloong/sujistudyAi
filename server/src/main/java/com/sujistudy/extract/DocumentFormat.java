@@ -123,6 +123,34 @@ public enum DocumentFormat {
                 && bytes[2] == (byte) 0x03 && bytes[3] == (byte) 0x04;
     }
 
+    // 图片按对象头魔数判断，扩展名与上传时的材料类型都不作为依据。
+    public static boolean isImage(byte[] bytes) {
+        return imageContentType(bytes) != null;
+    }
+
+    public static String imageContentType(byte[] bytes) {
+        if (bytes == null || bytes.length < 3) {
+            return null;
+        }
+        if (hasHeader(bytes, 0xFF, 0xD8, 0xFF)) {
+            return "image/jpeg";
+        }
+        if (hasHeader(bytes, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)) {
+            return "image/png";
+        }
+        if (hasHeader(bytes, 'G', 'I', 'F', '8')) {
+            return "image/gif";
+        }
+        if (hasHeader(bytes, 'B', 'M')) {
+            return "image/bmp";
+        }
+        if (bytes.length >= 12 && startsWith(bytes, 'R', 'I', 'F', 'F')
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        return null;
+    }
+
     private static boolean startsWith(byte[] bytes, char... prefix) {
         if (bytes.length < prefix.length) {
             return false;

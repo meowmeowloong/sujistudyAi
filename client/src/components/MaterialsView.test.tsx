@@ -91,7 +91,7 @@ describe('材料库', () => {
 
     const search = screen.getByRole('searchbox', { name: '搜索材料' }).closest('.control-pill');
     expect(search).toHaveClass('glass', 'control-pill');
-    expect(screen.getByRole('combobox', { name: '材料状态' }).closest('.control-pill')).toHaveClass('glass');
+    expect(screen.getByRole('button', { name: '材料状态' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '刷新材料' })).toHaveClass('glass', 'control-pill');
     expect(screen.getByText('4 份材料 · 3 份已就绪')).toHaveClass('glass', 'control-pill');
 
@@ -140,11 +140,13 @@ describe('材料库', () => {
     expect(screen.queryByRole('region', { name: '讲义' })).toBeNull();
 
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索材料' }), { target: { value: '' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '材料状态' }), { target: { value: 'FAILED' } });
+    fireEvent.click(screen.getByRole('button', { name: '材料状态' }));
+    fireEvent.click(screen.getByRole('option', { name: '失败' }));
     expect(group('讲义')).toBeVisible();
     expect(screen.getByRole('checkbox', { name: '操作系统 第三章' })).toBeDisabled();
     expect(screen.queryByRole('checkbox', { name: '操作系统 第一章' })).toBeNull();
-    fireEvent.change(screen.getByRole('combobox', { name: '材料状态' }), { target: { value: 'READY' } });
+    fireEvent.click(screen.getByRole('button', { name: '材料状态' }));
+    fireEvent.click(screen.getByRole('option', { name: '就绪' }));
     expect(screen.getByRole('checkbox', { name: '操作系统 第一章' })).toBeEnabled();
     expect(screen.queryByRole('checkbox', { name: '操作系统 第三章' })).toBeNull();
     expect(screen.getByText('4 份材料 · 3 份已就绪 · 0 份处理中')).toBeVisible();

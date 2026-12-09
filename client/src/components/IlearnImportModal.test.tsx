@@ -234,7 +234,7 @@ describe('学在吉大选课导入弹窗', () => {
     await waitFor(() => expect(onSessionChange).toHaveBeenCalledWith(connected));
     expect(loginIlearn).toHaveBeenCalledWith('20220001', 'secret123');
     expect(await within(dialog).findByText(/张同学 · 20220001/)).toBeVisible();
-    await waitFor(() => expect(within(dialog).getByLabelText('学期')).toHaveValue('t-cur'));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '学期' })).toHaveTextContent(/2025-2026/));
     expect(listIlearnCourses).toHaveBeenCalledWith('2025-2026', '2', expect.any(AbortSignal));
     expect(await within(dialog).findByRole('button', { name: /操作系统原理/ })).toBeVisible();
   });
@@ -763,7 +763,7 @@ describe('学在吉大选课导入弹窗', () => {
     expect(pollIlearnQrLogin).toHaveBeenCalledTimes(2);
     expect(onSessionChange).toHaveBeenCalledWith(connected);
     expect(within(dialog).getByText(/张同学 · 20220001/)).toBeVisible();
-    expect(within(dialog).getByLabelText('学期')).toHaveValue('t-cur');
+    expect(within(dialog).getByRole('button', { name: '学期' })).toHaveTextContent(/2025-2026/);
     expect(listIlearnTerms).toHaveBeenCalledTimes(1);
     expect(listIlearnCourses).toHaveBeenCalledWith('2025-2026', '2', expect.any(AbortSignal));
     expect(within(dialog).getByRole('button', { name: /操作系统原理/ })).toBeVisible();

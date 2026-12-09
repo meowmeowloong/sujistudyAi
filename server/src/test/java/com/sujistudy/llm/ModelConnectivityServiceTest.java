@@ -294,6 +294,49 @@ class ModelConnectivityServiceTest {
         assertThrows(IllegalArgumentException.class, () -> security.validate("http://metadata.internal"));
     }
 
+    @Test
+    void listModelsFetchesDeduplicatesAndSortsFromV1Models() throws Exception {
+        when(send()).thenReturn(response(200, """
+                {"data":[{"id":"gpt-4o"},{"id":"deepseek-chat"},{"id":"gpt-4o"},{"id":" "}]}
+                """));
+
+        var result = local.listModels(7L, "https://models.example/v1/", fixtureKey, null);
+
+        assertTrue(result.ok());
+        assertEquals(List.of("deepseek-chat", "gpt-4o"), result.models());
+        var req = captured(1).get(0);
+        assertEquals("GET", req.method());
+        assertEquals(URI.create("https://models.example/v1/models"), req.uri());
+        assertEquals("Bearer " + fixtureKey, req.headers().firstValue("Authorization").orElseThrow());
+    }
+
+    @Test
+    void listModelsFallsBackToPlainModelsAndReusesStoredKey() throws Exception {
+        when(configs.get(7L, ModelCapability.CHAT))
+                .thenReturn(Optional.of(new LlmConfigService.Config("https://saved.example", "saved", fixtureKey)));
+        when(send()).thenReturn(response(404, "{}"), response(200, """
+                {"data":[{"id":"b-model"},{"id":"a-model"}]}
+                """));
+
+        var result = local.listModels(7L, "https://models.example", " ", "chat");
+
+        assertTrue(result.ok());
+        assertEquals(List.of("a-model", "b-model"), result.models());
+        var requests = captured(2);
+        assertEquals(URI.create("https://models.example/v1/models"), requests.get(0).uri());
+        assertEquals(URI.create("https://models.example/models"), requests.get(1).uri());
+    }
+
+    @Test
+    void listModelsBlocksSsrfInCloudMode() {
+        var cloud = new ModelConnectivityService(configs, auth("cloud"), client);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> cloud.listModels(7L, "http://127.0.0.1:3425", fixtureKey, null));
+
+        verifyNoInteractions(client);
+    }
+
     private static AuthConfigService auth(String mode) {
         return new AuthConfigService(mode, "open", "jlu.edu.cn", "on");
     }

@@ -4,10 +4,11 @@ import { FileQuestion, RotateCw, Search, Sparkles } from 'lucide-react';
 import { deleteMaterial, getMaterial, listQuestions, prepareMaterial } from '../api';
 import type { Material, MaterialType, Question } from '../api';
 import { errorMessage, formatTime, groupBy, materialIcon } from '../lib/formatters';
-import { materialTypes, stageLabels } from '../lib/materials';
+import { isMarkdownTitle, materialTypes, stageLabels } from '../lib/materials';
 import MaterialUpload from '../MaterialUpload';
 import RichText from './RichText';
 import { useToast } from './Toast';
+import { GlassSelect } from './GlassSelect';
 import { Skeleton } from './Ui';
 
 type Props = {
@@ -333,12 +334,19 @@ export default function MaterialsView({
           <input ref={searchInput} type="search" aria-label="搜索材料" placeholder="搜索材料标题或类型" value={search}
             onChange={(event) => { setSearch(event.target.value); onFilterChange(); }} />
         </label>
-        {materialCount > 0 && <select className="glass control-pill" aria-label="材料状态" value={statusFilter}
-          onChange={(event) => { setStatusFilter(event.target.value as StatusFilter); onFilterChange(); }}>
-          <option value="ALL">全部</option>
-          <option value="READY">就绪</option>
-          <option value="FAILED">失败</option>
-        </select>}
+        {materialCount > 0 && (
+          <GlassSelect
+            className="control-pill-select"
+            aria-label="材料状态"
+            value={statusFilter}
+            options={[
+              { value: 'ALL', label: '全部' },
+              { value: 'READY', label: '就绪' },
+              { value: 'FAILED', label: '失败' },
+            ]}
+            onChange={(value) => { setStatusFilter(value as StatusFilter); onFilterChange(); }}
+          />
+        )}
         <button type="button" className="glass control-pill" aria-label="刷新材料" title="刷新材料" disabled={loading} onClick={onRefresh}>
           <RotateCw aria-hidden="true" />
         </button>
@@ -372,7 +380,7 @@ export default function MaterialsView({
                 const ready = status === 'READY';
                 const failed = status === 'FAILED';
                 const hasExamples = ready && (type === 'LECTURE_PDF' || type === 'SLIDE');
-                const canPreview = ready && (type === 'VIDEO' || (material.pageCount ?? 0) > 0);
+                const canPreview = ready && (type === 'VIDEO' || isMarkdownTitle(title) || (material.pageCount ?? 0) > 0);
                 const examplesOpen = examplesId === material.id;
                 const examplesRegionId = `${id}-examples-${material.id}`;
                 const retryState = retryStates[material.id];

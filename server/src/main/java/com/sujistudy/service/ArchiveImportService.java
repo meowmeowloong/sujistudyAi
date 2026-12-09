@@ -14,8 +14,14 @@ import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.storage.StorageProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -24,7 +30,6 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,10 +44,14 @@ import java.util.zip.ZipInputStream;
 @Service
 public class ArchiveImportService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ArchiveImportService.class);
+
     static final long MAX_ZIP_BYTES = 100 * 1024 * 1024L;
     static final int MAX_ZIP_ENTRIES = 1000;
     static final int MAX_ENTRY_BYTES = 20 * 1024 * 1024;
     static final long MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024L;
+    static final int MAX_TITLE_LENGTH = 200;
+    static final int MAX_SPLIT_MATERIALS = 200;
 
     private static final Pattern IMAGE_REF = Pattern.compile("!\\[[^\\]]*\\]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)");
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
@@ -52,13 +61,25 @@ public class ArchiveImportService {
     private final MaterialBlockMapper materialBlockMapper;
     private final StorageProvider storageProvider;
     private final ArchiveContentProcessor archiveContentProcessor;
+    private final MaterialService materialService;
+    private final PreprocessProducer preprocessProducer;
 
     public ArchiveImportService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
-                                StorageProvider storageProvider, ArchiveContentProcessor archiveContentProcessor) {
+                                StorageProvider storageProvider, ArchiveContentProcessor archiveContentProcessor,
+                                MaterialService materialService) {
+        this(materialMapper, materialBlockMapper, storageProvider, archiveContentProcessor, materialService, null);
+    }
+
+    @Autowired
+    public ArchiveImportService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
+                                StorageProvider storageProvider, ArchiveContentProcessor archiveContentProcessor,
+                                MaterialService materialService, @Nullable PreprocessProducer preprocessProducer) {
         this.materialMapper = materialMapper;
         this.materialBlockMapper = materialBlockMapper;
         this.storageProvider = storageProvider;
         this.archiveContentProcessor = archiveContentProcessor;
+        this.materialService = materialService;
+        this.preprocessProducer = preprocessProducer;
     }
 
     @Transactional
@@ -81,7 +102,15 @@ public class ArchiveImportService {
         } catch (IOException exception) {
             throw new IllegalStateException("读取压缩包失败", exception);
         }
-        PreparedArchive prepared = prepareContent(materialId, zipBytes);
+        Map<String, byte[]> entries = unzip(zipBytes);
+        List<String> markdowns = markdownEntries(entries);
+        if (markdowns.size() > 1) {
+            List<Long> splitIds = splitIntoMaterials(material, entries, markdowns);
+            // 容器材料已删除，materialId 置空，结果以拆出的材料列表为准。
+            return new ArchiveImportResult(null, null, 0, List.of(), true, splitIds);
+        }
+
+        PreparedArchive prepared = prepareContent(materialId, entries, markdowns.get(0));
         String cleanedKey = "materials/" + materialId + "/content.md";
         uploadAssetsAndMarkdown(prepared, cleanedKey);
         materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
@@ -94,33 +123,181 @@ public class ArchiveImportService {
     }
 
     @Transactional
-    public boolean prepareUploadedArchive(Material material) {
+    public ArchivePrepareResult prepareUploadedArchive(Material material) {
         if (material == null || material.getId() == null || material.getId() <= 0) {
-            return false;
+            return ArchivePrepareResult.notHandled();
         }
+        Long materialId = material.getId();
         String sourceKey = material.getObjectKey();
         if (sourceKey == null || sourceKey.isBlank() || sourceKey.endsWith("/content.md")) {
-            return false;
+            return ArchivePrepareResult.notHandled();
+        }
+        // 容器材料拆分后已删除，重复调用按未处理返回，不抛异常。
+        if (materialMapper.selectById(materialId) == null) {
+            return ArchivePrepareResult.notHandled();
         }
         byte[] zipBytes = readNonOfficeZipBytes(sourceKey);
         if (zipBytes == null) {
-            return false;
+            return ArchivePrepareResult.notHandled();
         }
 
-        Long materialId = material.getId();
-        PreparedArchive prepared = prepareContent(materialId, zipBytes);
+        Map<String, byte[]> entries = unzip(zipBytes);
+        List<String> markdowns = markdownEntries(entries);
+        if (markdowns.size() > 1) {
+            return ArchivePrepareResult.split(splitIntoMaterials(material, entries, markdowns));
+        }
+
+        PreparedArchive prepared = prepareContent(materialId, entries, markdowns.get(0));
         String cleanedKey = sourceKey + "/content.md";
         int updated = materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
                 .eq(Material::getId, materialId)
                 .eq(Material::getObjectKey, sourceKey)
                 .set(Material::getObjectKey, cleanedKey));
         if (updated != 1) {
-            return false;
+            return ArchivePrepareResult.notHandled();
         }
         uploadAssetsAndMarkdown(prepared, cleanedKey);
         saveImageBlocks(materialId, prepared.processed().keptImages());
         material.setObjectKey(cleanedKey);
-        return true;
+        return ArchivePrepareResult.handled(materialId);
+    }
+
+    // 多 Markdown 压缩包按条目拆成独立材料，各自保存正文与引用图片，最后删除容器材料。
+    private List<Long> splitIntoMaterials(Material parent, Map<String, byte[]> entries, List<String> markdowns) {
+        if (markdowns.size() > MAX_SPLIT_MATERIALS) {
+            throw new IllegalArgumentException("压缩包内 Markdown 文件超过上限（最多 " + MAX_SPLIT_MATERIALS + " 个）");
+        }
+        String materialType = parent.getMaterialType() == null ? null : parent.getMaterialType().name();
+        if (materialType == null) {
+            throw new IllegalArgumentException("压缩包材料缺少类型，无法拆分");
+        }
+        List<Long> createdIds = new ArrayList<>(markdowns.size());
+        for (String entryName : markdowns) {
+            Material created = materialService.create(materialType, titleFor(entryName), parent.getUserId());
+            Long createdId = created.getId();
+            PreparedArchive prepared = prepareContent(createdId, entries, entryName);
+            String cleanedKey = "materials/" + createdId + "/content.md";
+            uploadAssetsAndMarkdown(prepared, cleanedKey);
+            saveImageBlocks(createdId, prepared.processed().keptImages());
+            materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
+                    .eq(Material::getId, createdId)
+                    .set(Material::getObjectKey, cleanedKey)
+                    .set(Material::getStatus, MaterialPreprocessService.STATUS_READY));
+            createdIds.add(createdId);
+        }
+        removeParentArchive(parent);
+        publishPreprocess(createdIds);
+        return createdIds;
+    }
+
+    // 拆出的材料已经带正文，入库后交回正常预处理流程做文本抽取、题目抽取与向量索引。
+    private void publishPreprocess(List<Long> materialIds) {
+        if (preprocessProducer == null || materialIds.isEmpty()) {
+            return;
+        }
+        Runnable publish = () -> {
+            for (Long materialId : materialIds) {
+                try {
+                    preprocessProducer.publish(new PreprocessMessage(materialId));
+                } catch (RuntimeException exception) {
+                    LOGGER.warn("拆分后的材料 {} 预处理入队失败", materialId, exception);
+                }
+            }
+        };
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            publish.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publish.run();
+            }
+        });
+    }
+
+    private void removeParentArchive(Material parent) {
+        Long parentId = parent.getId();
+        Long userId = parent.getUserId();
+        if (userId != null) {
+            // 归属用户存在时复用材料删除：块、题目、上传会话与外部对象统一清理。
+            materialService.delete(parentId, userId);
+            return;
+        }
+        // 历史材料没有归属用户，删除入口的归属校验会拒绝，只清理块、行与对象。
+        materialBlockMapper.delete(Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, parentId));
+        if (materialMapper.delete(Wrappers.<Material>lambdaQuery()
+                .eq(Material::getId, parentId)
+                .eq(Material::getObjectKey, parent.getObjectKey())) != 1) {
+            throw new IllegalStateException("压缩包材料已被其他任务拆分，本次拆分已回滚");
+        }
+        cleanupArchiveObjects(parentId, parent.getObjectKey());
+    }
+
+    private void cleanupArchiveObjects(Long parentId, String sourceKey) {
+        Runnable cleanup = () -> {
+            deleteObjectQuietly(sourceKey);
+            deletePrefixQuietly("materials/" + parentId + "/");
+        };
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            cleanup.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                cleanup.run();
+            }
+        });
+    }
+
+    private void deleteObjectQuietly(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return;
+        }
+        try {
+            storageProvider.deleteObject(objectKey);
+        } catch (RuntimeException exception) {
+            LOGGER.warn("清理压缩包对象 {} 失败", objectKey, exception);
+        }
+    }
+
+    private void deletePrefixQuietly(String prefix) {
+        try {
+            storageProvider.deleteByPrefix(prefix);
+        } catch (RuntimeException exception) {
+            LOGGER.warn("清理压缩包前缀 {} 失败", prefix, exception);
+        }
+    }
+
+    private static List<String> markdownEntries(Map<String, byte[]> entries) {
+        List<String> markdowns = entries.keySet().stream()
+                .filter(name -> name.toLowerCase(Locale.ROOT).endsWith(".md"))
+                .sorted()
+                .toList();
+        if (markdowns.isEmpty()) {
+            throw new IllegalArgumentException("压缩包内未找到 Markdown 文件");
+        }
+        return markdowns;
+    }
+
+    // 标题保留 .md 后缀：前端靠后缀判断材料能否走 Markdown 预览，去掉后缀会让预览入口消失。
+    private static String titleFor(String entryName) {
+        String filename = basename(entryName);
+        int dot = filename.lastIndexOf('.');
+        String stem = (dot <= 0 ? filename : filename.substring(0, dot)).strip();
+        // 本方法只处理 Markdown 条目，文件名没有扩展名时按 .md 补上。
+        String extension = (dot <= 0 ? ".md" : filename.substring(dot)).strip();
+        if (stem.isEmpty() || stem.startsWith(".")) {
+            stem = "未命名 Markdown";
+        }
+        if (stem.codePointCount(0, stem.length()) + extension.length() > MAX_TITLE_LENGTH) {
+            // 截断文件名主干，保留后缀完整。
+            int keep = Math.max(1, MAX_TITLE_LENGTH - extension.length());
+            stem = stem.substring(0, stem.offsetByCodePoints(0, Math.min(keep, stem.codePointCount(0, stem.length()))));
+        }
+        return stem + extension;
     }
 
     private byte[] readNonOfficeZipBytes(String objectKey) {
@@ -145,13 +322,11 @@ public class ArchiveImportService {
         }
     }
 
-    private PreparedArchive prepareContent(Long materialId, byte[] zipBytes) {
-        Map<String, byte[]> entries = unzip(zipBytes);
-        byte[] markdownBytes = entries.entrySet().stream()
-                .filter(entry -> entry.getKey().toLowerCase(Locale.ROOT).endsWith(".md"))
-                .map(Map.Entry::getValue)
-                .max(Comparator.comparingInt(bytes -> bytes.length))
-                .orElseThrow(() -> new IllegalArgumentException("压缩包内未找到 Markdown 文件"));
+    private PreparedArchive prepareContent(Long materialId, Map<String, byte[]> entries, String markdownEntryName) {
+        byte[] markdownBytes = entries.get(markdownEntryName);
+        if (markdownBytes == null) {
+            throw new IllegalArgumentException("压缩包内未找到 Markdown 文件");
+        }
         String markdown = new String(markdownBytes, StandardCharsets.UTF_8);
         List<Map.Entry<String, byte[]>> assets = entries.entrySet().stream()
                 .filter(entry -> !DEFAULT_CONTENT_TYPE.equals(contentTypeFor(entry.getKey())))
@@ -342,6 +517,27 @@ public class ArchiveImportService {
     }
 
     public record ArchiveImportResult(Long materialId, String mdObjectKey, int keptImages,
-                                      List<DroppedImage> droppedImages) {
+                                      List<DroppedImage> droppedImages, boolean split,
+                                      List<Long> splitMaterialIds) {
+        // 单 Markdown 导入沿用旧构造参数，拆分为默认 false。
+        public ArchiveImportResult(Long materialId, String mdObjectKey, int keptImages,
+                                   List<DroppedImage> droppedImages) {
+            this(materialId, mdObjectKey, keptImages, droppedImages, false, List.of());
+        }
+    }
+
+    public record ArchivePrepareResult(boolean handled, boolean split, List<Long> materialIds) {
+
+        static ArchivePrepareResult notHandled() {
+            return new ArchivePrepareResult(false, false, List.of());
+        }
+
+        static ArchivePrepareResult handled(Long materialId) {
+            return new ArchivePrepareResult(true, false, List.of(materialId));
+        }
+
+        static ArchivePrepareResult split(List<Long> materialIds) {
+            return new ArchivePrepareResult(true, true, List.copyOf(materialIds));
+        }
     }
 }

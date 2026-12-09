@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ClipboardList, GitCompareArrows, Link2, ListTree, MessageCircle, NotebookPen, Search, TableProperties } from 'lucide-react';
 import { ApiError, supplementPoint } from '../api';
 import type { PackContrastEvidence, PackEvidence, PackPoint, PackQuickRef, PackView, SupplementMode } from '../api';
-import { evTypeLabel, groupBy, materialIcon, materialLocator, readableLocator, requestFailure } from '../lib/formatters';
+import { evTypeLabel, groupBy, materialIcon, readableLocator, requestFailure } from '../lib/formatters';
 import MockPapers from './MockPapers';
 import PointSupplements from './PointSupplements';
 import type { SupplementActivity } from './PointSupplements';
@@ -189,7 +189,7 @@ function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSe
   function openQuickRef(ref: PackQuickRef) {
     onPreview({
       id: ref.id, evType: ref.evType, locatorJson: ref.locatorJson, snippet: ref.content, status: 'DONE', reason: null,
-    }, undefined, materialLocator(ref));
+    });
   }
 
   return <section className="notes-view" hidden={!active}>
@@ -268,7 +268,7 @@ function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSe
         {pack.quickRefs.map((ref) => <button type="button" className="evidence-row notes-quick-row" key={ref.id}
           onClick={() => openQuickRef(ref)}>
           <span className="preserve">{ref.content}</span>
-          <small className="muted">{materialLocator(ref)}</small>
+          <small className="muted">{readableLocator(ref)}</small>
         </button>)}
       </div> : <p className="muted">暂无速查条目。</p>)}
     </div>

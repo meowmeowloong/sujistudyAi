@@ -311,7 +311,8 @@ describe('AdminConsole 管理后台', () => {
     fireEvent.click(screen.getByRole('tab', { name: '系统设置与默认模型' }));
     expect(await screen.findByLabelText('默认每日免费额度')).toHaveValue(20);
 
-    fireEvent.change(screen.getByLabelText('注册模式'), { target: { value: 'open' } });
+    fireEvent.click(screen.getByRole('button', { name: '注册模式' }));
+    fireEvent.click(screen.getByRole('option', { name: '开放注册' }));
     fireEvent.change(screen.getByLabelText('默认每日免费额度'), { target: { value: '40' } });
     const emailVerification = screen.getByRole('checkbox', { name: '启用注册邮箱验证码' });
     expect(emailVerification).not.toBeChecked();
@@ -428,7 +429,8 @@ describe('AdminConsole 管理后台', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/admin/audit-logs?action=&page=2&size=20',
       expect.anything());
 
-    fireEvent.change(screen.getByLabelText('动作类型'), { target: { value: 'USER_TOKENS_REVOKED' } });
+    fireEvent.click(screen.getByRole('button', { name: '动作类型' }));
+    fireEvent.click(screen.getByRole('option', { name: '强制下线' }));
     fireEvent.change(screen.getByLabelText('开始日期'), { target: { value: '2026-12-01' } });
     fireEvent.change(screen.getByLabelText('结束日期'), { target: { value: '2026-12-02' } });
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));

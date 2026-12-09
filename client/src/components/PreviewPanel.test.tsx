@@ -3,7 +3,7 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getMaterial, listQuestions, setToken } from '../api';
+import { getMaterial, getMaterialPageText, listQuestions, setToken } from '../api';
 import type { PackEvidence } from '../api';
 import { clearLocalVideos, getLocalVideoUrl, registerLocalVideo } from '../lib/localVideoCache';
 import PreviewPanel from './PreviewPanel';
@@ -11,6 +11,7 @@ import PreviewPanel from './PreviewPanel';
 vi.mock('../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api')>(),
   getMaterial: vi.fn(),
+  getMaterialPageText: vi.fn(),
   listQuestions: vi.fn(),
 }));
 
@@ -26,6 +27,9 @@ const slideEvidence: PackEvidence = {
 beforeEach(() => {
   vi.clearAllMocks();
   setToken(null);
+  vi.mocked(getMaterialPageText).mockResolvedValue({ materialId: 3, pageNo: 2, blocks: [] });
+  // 出处标题现在取自材料真实标题，默认给一个与用例标题一致的材料。
+  vi.mocked(getMaterial).mockResolvedValue({ id: 5, title: '课堂录像', materialType: 'VIDEO' });
   Object.defineProperties(HTMLDialogElement.prototype, {
     showModal: { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', ''); } },
     close: { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute('open'); } },
@@ -63,13 +67,14 @@ describe('出处预览', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '上一页' }));
     fireEvent.error(screen.getByRole('img'));
-    expect(screen.getByRole('alert')).toHaveTextContent('第 2 页图片加载失败');
+    expect(await screen.findByRole('alert')).toHaveTextContent('第 2 页图片加载失败');
     expect(screen.getByText('出处页的证据摘录')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('按题号与摘录查找原题，并以列表呈现选项', async () => {
+    vi.mocked(getMaterial).mockResolvedValue({ id: 3, title: '期末真题', materialType: 'PAST_EXAM', pageCount: 4 });
     vi.mocked(listQuestions).mockResolvedValue([
       { id: 1, questionNo: '2', stem: '另一部分同题号的题目', optionsJson: null, answer: null, section: null },
       { id: 2, questionNo: '2', stem: '以下哪种协议提供可靠传输？', answer: 'A', section: null,
@@ -83,6 +88,26 @@ describe('出处预览', () => {
     expect(options[0]).toHaveTextContent(/A.*TCP/);
     expect(options[1]).toHaveTextContent(/B.*UDP/);
     expect(screen.getByText('以下哪种协议提供可靠传输？')).toBeVisible();
+    // 面向用户的标题用材料真实标题，不出现「材料 3 · 题号 2」这类内部标识。
+    expect(screen.getByRole('heading', { name: '期末真题 · 第 2 题' })).toBeVisible();
+    expect(screen.queryByText(/材料 3/)).toBeNull();
+  });
+
+  it('题目带页号时可一键定位到原文件页', async () => {
+    vi.mocked(getMaterial).mockResolvedValue({ id: 3, title: '期末真题', materialType: 'PAST_EXAM', pageCount: 4 });
+    vi.mocked(listQuestions).mockResolvedValue([
+      { id: 7, questionNo: '13', stem: '第 13 题的题干正文。', optionsJson: null, answer: null, section: null,
+        pageNo: 3 },
+    ]);
+    const evidence: PackEvidence = { ...slideEvidence, evType: 'PAST_EXAM',
+      locatorJson: JSON.stringify({ materialId: 3, question: '13' }), snippet: null };
+    render(<PreviewPanel selection={{ kind: 'evidence', evidence }} onClose={vi.fn()} onOpenSummary={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '定位到第 3 页' }));
+
+    expect(await screen.findByText('第 3 页，共 4 页')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '期末真题 · 第 3 页' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '放大查看第 3 页' })).toBeVisible();
   });
 
   it('PDF 引用页在凭证可用后加载，缩略图和原图使用同一短效地址', async () => {

@@ -1,13 +1,26 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { Settings2, X } from 'lucide-react';
-import { deleteModelSlotConfig, getLlmConfig, saveModelSlotConfig, testModelSlotConfig } from '../api';
+import { GlassSelect } from './GlassSelect';
+import { ChevronDown, ChevronRight, Eye, EyeOff, RefreshCw, Settings2, X } from 'lucide-react';
+import {
+  deleteModelSlotConfig,
+  getLlmConfig,
+  listModelSlotModels,
+  saveModelSlotConfig,
+  testModelSlotConfig,
+} from '../api';
 import type { ModelCapability, ModelConnectivityResult, ModelSlotPayload } from '../api';
 import { errorMessage } from '../lib/formatters';
-import { emptyModelSlot, modelCapabilities, readUserModelSlots } from '../lib/models';
+import {
+  emptyModelSlot,
+  findPresetByBaseUrl,
+  modelCapabilities,
+  modelProviderPresets,
+  readUserModelSlots,
+} from '../lib/models';
 import type { NormalizedModelSlots } from '../lib/models';
 
-type Action = 'test' | 'save' | 'delete';
+type Action = 'test' | 'save' | 'delete' | 'applyAll';
 type Feedback = { kind: 'success' | 'error'; message: string } | { kind: 'probe'; result: ModelConnectivityResult };
 
 export default function ModelSettings({ open = true, initialSlot = 'chat', quotaLimit, quotaUnlimited, onDismiss, onConfigChanged }: {
@@ -26,7 +39,12 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
   const selectionVersion = useRef(0);
   const [slots, setSlots] = useState<NormalizedModelSlots | null>(null);
   const [active, setActive] = useState<ModelCapability>(initialSlot);
+  const [advancedOpen, setAdvancedOpen] = useState(initialSlot !== 'chat');
   const [draft, setDraft] = useState<Partial<ModelSlotPayload>>({});
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
+  const [manualModelMode, setManualModelMode] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
   const [pending, setPending] = useState<{ action: Action; slot: ModelCapability } | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const slot = slots?.[active];
@@ -37,6 +55,8 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     model: draft.model ?? slot?.model ?? '',
     apiKey: draft.apiKey ?? '',
   };
+  const currentPreset = findPresetByBaseUrl(fields.baseUrl);
+  const multiCapabilityPreset = currentPreset.id !== 'custom' && Object.keys(currentPreset.models).length > 1;
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -58,7 +78,10 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     if (!open || operating.current) return;
     const controller = new AbortController();
     setActive(initialSlot);
+    setAdvancedOpen(initialSlot !== 'chat');
     setSlots(null);
+    setFetchedModels(null);
+    setManualModelMode(false);
     void getLlmConfig(controller.signal).then((result) => {
       if (!controller.signal.aborted) setSlots(readUserModelSlots(result));
     }).catch((cause: unknown) => {
@@ -70,7 +93,11 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
   function dismiss() {
     selectionVersion.current += 1;
     setActive(initialSlot);
+    setAdvancedOpen(initialSlot !== 'chat');
     setDraft({});
+    setShowApiKey(false);
+    setFetchedModels(null);
+    setManualModelMode(false);
     setFeedback(null);
     closeDialog.current?.();
     onDismiss();
@@ -80,13 +107,17 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     if (next === active) return;
     selectionVersion.current += 1;
     setActive(next);
+    if (next !== 'chat') setAdvancedOpen(true);
     setDraft({});
+    setFetchedModels(null);
+    setManualModelMode(false);
     setFeedback(null);
   }
 
   function onTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const count = modelCapabilities.length;
-    const index = modelCapabilities.findIndex(({ slot: capability }) => capability === active);
+    const visibleCaps = advancedOpen ? modelCapabilities : modelCapabilities.filter((c) => c.slot === 'chat');
+    const count = visibleCaps.length;
+    const index = visibleCaps.findIndex(({ slot: capability }) => capability === active);
     let next: number;
     switch (event.key) {
       case 'ArrowLeft': next = (index + count - 1) % count; break;
@@ -96,16 +127,113 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
       default: return;
     }
     event.preventDefault();
-    select(modelCapabilities[next].slot);
-    event.currentTarget.querySelectorAll('button')[next]?.focus();
+    select(visibleCaps[next].slot);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
   function edit(field: keyof ModelSlotPayload, value: string) {
     setDraft((current) => ({ ...current, [field]: value }));
+    if (field === 'baseUrl') {
+      setFetchedModels(null);
+      setManualModelMode(false);
+    }
     setFeedback(null);
   }
 
-  async function run(action: Action) {
+  function selectPreset(presetId: string) {
+    const preset = modelProviderPresets.find((item) => item.id === presetId);
+    if (!preset || preset.id === 'custom') return;
+    setDraft((current) => ({
+      ...current,
+      baseUrl: preset.baseUrl,
+      model: preset.models[active] ?? current.model ?? slot?.model ?? '',
+    }));
+    setFetchedModels(null);
+    setManualModelMode(false);
+    setFeedback(null);
+  }
+
+  async function fetchModels() {
+    if (busy || fetchingModels || !fields.baseUrl.trim()) return;
+    setFetchingModels(true);
+    setFeedback(null);
+    const version = selectionVersion.current;
+    try {
+      const result = await listModelSlotModels({
+        capability: active,
+        baseUrl: fields.baseUrl.trim(),
+        apiKey: fields.apiKey.trim() || undefined,
+      });
+      if (!dialogRef.current?.open || selectionVersion.current !== version) return;
+      if (result.ok && result.models.length > 0) {
+        setFetchedModels(result.models);
+        setManualModelMode(false);
+        if (!fields.model.trim()) {
+          setDraft((current) => ({ ...current, model: result.models[0] }));
+        }
+        setFeedback({ kind: 'success', message: `已拉取 ${result.models.length} 个可用模型。` });
+      } else {
+        setFetchedModels(null);
+        setManualModelMode(true);
+        setFeedback({ kind: 'error', message: result.message || '未能获取到可用模型列表，请手动输入模型名称。' });
+      }
+    } catch (cause) {
+      if (dialogRef.current?.open && selectionVersion.current === version) {
+        setFetchedModels(null);
+        setManualModelMode(true);
+        setFeedback({ kind: 'error', message: errorMessage(cause) });
+      }
+    } finally {
+      if (dialogRef.current) setFetchingModels(false);
+    }
+  }
+
+  async function applyPresetToAll() {
+    if (!multiCapabilityPreset || operating.current) return;
+    const apiKey = fields.apiKey.trim();
+    if (!apiKey) {
+      setFeedback({ kind: 'error', message: '请先填写 API Key，再一键应用到其他能力。' });
+      return;
+    }
+    const targetCaps = (Object.keys(currentPreset.models) as ModelCapability[]).filter(
+      (cap) => Boolean(currentPreset.models[cap]),
+    );
+    if (targetCaps.length === 0) return;
+
+    const targetSlot = active;
+    operating.current = true;
+    setPending({ action: 'applyAll', slot: targetSlot });
+    setFeedback(null);
+    const version = selectionVersion.current;
+
+    try {
+      let latestSlots: NormalizedModelSlots | null = slots;
+      for (const cap of targetCaps) {
+        const modelName = cap === active && fields.model.trim() ? fields.model.trim() : currentPreset.models[cap]!;
+        const res = await saveModelSlotConfig(cap, {
+          baseUrl: currentPreset.baseUrl,
+          model: modelName,
+          apiKey,
+        });
+        latestSlots = readUserModelSlots(res);
+      }
+      if (dialogRef.current && latestSlots) setSlots(latestSlots);
+      if (dialogRef.current && selectionVersion.current === version) setDraft({});
+      onConfigChanged?.();
+      if (dialogRef.current?.open && selectionVersion.current === version) {
+        setFeedback({ kind: 'success', message: `已将 ${currentPreset.name} 一键应用到 ${targetCaps.length} 个能力。` });
+      }
+    } catch (cause) {
+      if (dialogRef.current?.open && selectionVersion.current === version) {
+        setFeedback({ kind: 'error', message: errorMessage(cause) });
+      }
+    } finally {
+      operating.current = false;
+      if (dialogRef.current) setPending(null);
+    }
+  }
+
+  async function run(action: 'test' | 'save' | 'delete') {
     if (!slot || operating.current || (action === 'delete' && !slot.configured)) return;
     const targetSlot = active;
     operating.current = true;
@@ -154,6 +282,10 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
 
   const failed = feedback?.kind === 'error' || (feedback?.kind === 'probe' && !feedback.result.ok);
   const formId = `${id}-${active}`;
+  const visibleCapabilities = advancedOpen
+    ? modelCapabilities
+    : modelCapabilities.filter((item) => item.slot === 'chat');
+  const showModelSelect = Boolean(fetchedModels && fetchedModels.length > 0 && !manualModelMode);
 
   return <dialog ref={dialogRef} className="panel model-settings" aria-labelledby={`${id}-title`}
     aria-describedby={`${id}-quota`} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
@@ -168,7 +300,7 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     {!slots && !feedback && <p role="status">正在加载模型设置…</p>}
     {slots && <>
       <div className="settings-tabs" role="tablist" aria-label="模型能力" onKeyDown={onTabKeyDown}>
-        {modelCapabilities.map(({ slot: capability, title, description }) => {
+        {visibleCapabilities.map(({ slot: capability, title, description }) => {
           const tabId = `${id}-${capability}`;
           const configured = slots[capability].configured;
           return <button key={capability} type="button" className="settings-tab" role="tab" id={`${tabId}-tab`}
@@ -183,21 +315,107 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
           </button>;
         })}
       </div>
+      <div style={{ marginBottom: '0.75rem' }}>
+        <button type="button" className="quiet" aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.875rem' }}>
+          {advancedOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+          高级能力（可选：语音转写、视觉识别、向量嵌入）
+        </button>
+      </div>
       {modelCapabilities.map(({ slot: capability }) => <div key={capability} role="tabpanel" id={`${id}-${capability}-panel`}
         aria-labelledby={`${id}-${capability}-tab`} hidden={capability !== active}>
         {capability === active && slot && <form className="account-form settings-form" method="post" autoComplete="off"
           onSubmit={(event) => { event.preventDefault(); void run('save'); }}>
+          <label htmlFor={`${formId}-preset`}>平台预设</label>
+          <GlassSelect
+            id={`${formId}-preset`}
+            aria-label="平台预设"
+            value={currentPreset.id}
+            disabled={busy}
+            options={modelProviderPresets.map((preset) => ({ value: preset.id, label: preset.name }))}
+            onChange={(value) => selectPreset(value)}
+          />
+          <p className="muted" style={{ marginTop: '-0.25rem', fontSize: '0.85rem' }}>
+            {currentPreset.freeTierHint}
+            {currentPreset.keyUrl && <>
+              {' '}
+              <a href={currentPreset.keyUrl} target="_blank" rel="noreferrer">获取 Key</a>
+            </>}
+          </p>
+
           <label htmlFor={`${formId}-base-url`}>模型地址</label>
           <input id={`${formId}-base-url`} name="baseUrl" type="url" value={fields.baseUrl} required readOnly={busy}
             onChange={(event) => edit('baseUrl', event.target.value)} />
-          <label htmlFor={`${formId}-model`}>模型名称</label>
-          <input id={`${formId}-model`} name="model" value={fields.model} required readOnly={busy}
-            onChange={(event) => edit('model', event.target.value)} />
+
           <label htmlFor={`${formId}-api-key`}>API Key</label>
-          <input id={`${formId}-api-key`} name="apiKey" type="password" autoComplete="off" value={fields.apiKey}
-            placeholder={slot.keyMask ?? undefined} aria-describedby={slot.configured ? `${formId}-key-help` : undefined}
-            required={!slot.configured} readOnly={busy} onChange={(event) => edit('apiKey', event.target.value)} />
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+            <input id={`${formId}-api-key`} name="apiKey" type={showApiKey ? 'text' : 'password'} autoComplete="off"
+              value={fields.apiKey} placeholder={slot.keyMask ?? undefined}
+              aria-describedby={slot.configured ? `${formId}-key-help` : undefined}
+              required={!slot.configured} readOnly={busy} style={{ flex: 1 }}
+              onChange={(event) => edit('apiKey', event.target.value)}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData('text');
+                if (pasted !== pasted.trim()) {
+                  event.preventDefault();
+                  edit('apiKey', pasted.trim());
+                }
+              }} />
+            <button type="button" className="icon-button quiet"
+              aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+              onClick={() => setShowApiKey((prev) => !prev)}>
+              {showApiKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+            </button>
+          </div>
           {slot.configured && <p className="muted" id={`${formId}-key-help`}>留空可保留已保存的 API Key。</p>}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+            <label htmlFor={`${formId}-model`}>模型名称</label>
+            <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
+              {fetchedModels && fetchedModels.length > 0 && (
+                <button type="button" className="quiet" style={{ fontSize: '0.8rem' }}
+                  onClick={() => setManualModelMode((prev) => !prev)}>
+                  {manualModelMode ? '选择已拉取模型' : '手动输入'}
+                </button>
+              )}
+              <button type="button" className="quiet" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                aria-disabled={busy || fetchingModels || !fields.baseUrl.trim()}
+                onClick={() => void fetchModels()}>
+                <RefreshCw size={14} aria-hidden="true" />
+                {fetchingModels ? '拉取中…' : '拉取模型列表'}
+              </button>
+            </div>
+          </div>
+          {showModelSelect ? (
+            <GlassSelect
+              id={`${formId}-model`}
+              name="model"
+              aria-label="模型名称"
+              value={fields.model}
+              disabled={busy}
+              options={[
+                ...(fields.model && !fetchedModels!.includes(fields.model)
+                  ? [{ value: fields.model, label: fields.model }]
+                  : []),
+                ...fetchedModels!.map((m) => ({ value: m, label: m })),
+              ]}
+              onChange={(value) => edit('model', value)}
+            />
+          ) : (
+            <input id={`${formId}-model`} name="model" value={fields.model} required readOnly={busy}
+              onChange={(event) => edit('model', event.target.value)} />
+          )}
+
+          {multiCapabilityPreset && (
+            <div>
+              <button type="button" className="quiet" aria-disabled={busy}
+                onClick={() => void applyPresetToAll()}>
+                {activeAction === 'applyAll' ? '正在应用…' : '将当前平台与 API Key 一键应用到其他支持的能力'}
+              </button>
+            </div>
+          )}
+
           <div className="account-actions">
             <button type="button" aria-disabled={busy}
               onClick={(event) => { if (!operating.current && event.currentTarget.form?.reportValidity()) void run('test'); }}>

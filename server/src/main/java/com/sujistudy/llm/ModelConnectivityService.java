@@ -23,10 +23,12 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -61,13 +63,16 @@ public class ModelConnectivityService {
 
     ModelConnectivityService(LlmConfigService configs, AuthConfigService authConfig, HttpClient client, Dns resolver) {
         this(configs, new ModelEndpointSecurity(authConfig, "", resolver), (uri, apiKey, payload, addresses) -> {
-            var request = HttpRequest.newBuilder(uri)
+            var builder = HttpRequest.newBuilder(uri)
                     .timeout(TIMEOUT)
-                    .header("Authorization", "Bearer " + apiKey)
-                    .header("Content-Type", payload.contentType())
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload.body()))
-                    .build();
-            var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                    .header("Authorization", "Bearer " + apiKey);
+            if (payload == null) {
+                builder.GET();
+            } else {
+                builder.header("Content-Type", payload.contentType())
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(payload.body()));
+            }
+            var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
             return new ProbeResponse(response.statusCode(), response.body());
         });
     }
@@ -86,6 +91,54 @@ public class ModelConnectivityService {
 
     public ConnectivityResult testSystem(ModelCapability capability, String baseUrl, String model, String apiKey) {
         return runTest(capability, baseUrl, model, apiKey, () -> configs.getSystem(capability));
+    }
+
+    public ModelsResult listModels(Long userId, String baseUrl, String apiKey, String capability) {
+        String root = LlmConfigService.rootBaseUrl(LlmConfigService.validateBaseUrl(baseUrl));
+        Supplier<Optional<LlmConfigService.Config>> storedSupplier = (capability != null && !capability.isBlank())
+                ? () -> configs.get(userId, ModelCapability.from(capability))
+                : Optional::empty;
+        String key = resolveKey(apiKey, storedSupplier);
+        List<InetAddress> addresses = endpointSecurity.validateAndResolve(root);
+
+        try {
+            ModelsResult v1Result = fetchModels(root + "/v1/models", key, addresses);
+            if (v1Result.ok()) {
+                return v1Result;
+            }
+            ModelsResult plainResult = fetchModels(root + "/models", key, addresses);
+            return plainResult.ok() ? plainResult : v1Result;
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return new ModelsResult(false, List.of(), "获取模型列表已中断");
+        }
+    }
+
+    private ModelsResult fetchModels(String url, String key, List<InetAddress> addresses) throws InterruptedException {
+        try {
+            ProbeResponse response = client.send(URI.create(url), key, null, addresses);
+            if (response.status() != 200) {
+                return new ModelsResult(false, List.of(), describeError(response));
+            }
+            JsonNode body = parse(response.body());
+            JsonNode data = body.path("data");
+            if (!data.isArray()) {
+                return new ModelsResult(false, List.of(), "模型服务返回的响应格式不符合模型列表要求");
+            }
+            Set<String> ids = new LinkedHashSet<>();
+            for (JsonNode item : data) {
+                String id = item.path("id").asText("").strip();
+                if (!id.isEmpty()) {
+                    ids.add(id);
+                }
+            }
+            List<String> sorted = ids.stream().sorted().toList();
+            return new ModelsResult(true, sorted, "获取成功（共 " + sorted.size() + " 个模型）");
+        } catch (HttpTimeoutException | InterruptedIOException exception) {
+            return new ModelsResult(false, List.of(), "获取模型列表超时（15 秒）");
+        } catch (IOException | IllegalArgumentException exception) {
+            return new ModelsResult(false, List.of(), "连接模型服务失败，请检查模型地址与网络");
+        }
     }
 
     private ConnectivityResult runTest(ModelCapability capability, String baseUrl, String model, String apiKey,
@@ -258,11 +311,15 @@ public class ModelConnectivityService {
 
     private static ProbeClient productionClient() {
         return (uri, apiKey, payload, addresses) -> {
-            var request = new Request.Builder()
+            var builder = new Request.Builder()
                     .url(uri.toString())
-                    .header("Authorization", "Bearer " + apiKey)
-                    .post(RequestBody.create(payload.body(), MediaType.get(payload.contentType())))
-                    .build();
+                    .header("Authorization", "Bearer " + apiKey);
+            if (payload == null) {
+                builder.get();
+            } else {
+                builder.post(RequestBody.create(payload.body(), MediaType.get(payload.contentType())));
+            }
+            var request = builder.build();
             // 云端连接只使用已校验的地址，URL 主机名仍用于 Host、SNI 与证书校验。
             var client = ModelEndpointSecurity.pinnedClient(uri.toString(), TIMEOUT, addresses);
             try (var response = client.newCall(request).execute()) {
@@ -301,5 +358,8 @@ public class ModelConnectivityService {
     }
 
     public record ConnectivityResult(boolean ok, long latencyMs, String message) {
+    }
+
+    public record ModelsResult(boolean ok, List<String> models, String message) {
     }
 }

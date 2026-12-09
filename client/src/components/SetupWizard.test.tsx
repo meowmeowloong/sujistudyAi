@@ -16,7 +16,14 @@ function jsonResponse(body: unknown, status = 200) {
 beforeEach(() => {
   fetchMock.mockReset();
   localStorage.clear();
-  vi.stubGlobal('fetch', fetchMock);
+  fetchMock.mockImplementation(async () => jsonResponse({}, 404));
+  // 介绍页底栏会取一次 GitHub 星数，这里固定返回零值，不占用测试为后端准备的 once 队列。
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).startsWith('https://api.github.com/')) {
+      return Promise.resolve(jsonResponse({ stargazers_count: 0 }));
+    }
+    return fetchMock(input, init);
+  }));
 });
 
 afterEach(() => {
@@ -193,7 +200,8 @@ describe('SetupWizard 初始化向导', () => {
     fireEvent.click(screen.getByRole('button', { name: '前往登录' }));
 
     expect(await screen.findByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeVisible();
-    expect(screen.queryByText(/学在吉大/)).not.toBeInTheDocument();
+    // 重新检查后为云端版，介绍页提示本地版具备学在吉大导入能力。
+    expect(screen.getByRole('heading', { name: '本地版可从学在吉大导入' })).toBeVisible();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/setup/status', '/api/setup/initialize', '/api/setup/status',
     ]);
@@ -256,10 +264,10 @@ describe('App 初始化分流与禁用态处理', () => {
     expect(screen.getByText(/尚未配置文本对话模型/)).toBeVisible();
 
     act(() => setToken(null));
-    expect(screen.getByRole('heading', { name: '本地版可从学在吉大导入' })).toBeVisible();
+    expect(screen.queryByText(/学在吉大/)).not.toBeInTheDocument();
   });
 
-  it('系统状态为已初始化的云端版时，介绍页不提学在吉大', async () => {
+  it('系统状态为已初始化的云端版时，介绍页展示学在吉大导入说明', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
       initialized: true,
       deployMode: 'cloud',
@@ -271,7 +279,7 @@ describe('App 初始化分流与禁用态处理', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeVisible();
-    expect(screen.queryByText(/学在吉大/)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '本地版可从学在吉大导入' })).toBeVisible();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

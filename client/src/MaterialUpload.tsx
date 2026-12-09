@@ -6,8 +6,10 @@ import {
   importVideoFromUrl, initUpload, listActiveUploads, uploadPart,
 } from './api';
 import type { AuthConfig, IlearnSessionView, Material, MaterialType } from './api';
+import { GlassSelect } from './components/GlassSelect';
 import IlearnImportModal from './components/IlearnImportModal';
 import { errorMessage } from './lib/formatters';
+import { registerLocalSlide } from './lib/localSlideCache';
 import { registerLocalVideo } from './lib/localVideoCache';
 import { inferMaterialType, materialTypes, stageLabels } from './lib/materials';
 
@@ -334,6 +336,9 @@ export default function MaterialUpload({
       if (item.type === 'VIDEO') {
         registerLocalVideo(material.id, file);
       }
+      if (item.type === 'SLIDE') {
+        registerLocalSlide(material.id, file);
+      }
       updateItem(item.id, { phase: 'uploaded', file: undefined });
       return { ...material, status: 'PROCESSING', preprocessStage: null, preprocessError: null };
     } catch (cause) {
@@ -415,6 +420,9 @@ export default function MaterialUpload({
       setInterrupted((previous) => previous.filter((item) => item.uploadId !== entry.uploadId));
       if (entry.type === 'VIDEO') {
         registerLocalVideo(entry.materialId, file);
+      }
+      if (entry.type === 'SLIDE') {
+        registerLocalSlide(entry.materialId, file);
       }
       const resumedMaterial: Material = {
         id: entry.materialId,
@@ -574,11 +582,17 @@ export default function MaterialUpload({
             {item.phase === 'queued' && <div className="upload-item-fields">
               <div>
                 <label htmlFor={`${fieldId}-type`}>材料类型</label>
-                <select id={`${fieldId}-type`} value={item.type} disabled={locked}
-                  aria-describedby={`${fieldId}-description`}
-                  onChange={(event) => updateItem(item.id, { type: event.target.value as MaterialType })}>
-                  {Object.entries(materialTypes).map(([type, { label }]) => <option value={type} key={type}>{label}</option>)}
-                </select>
+                <GlassSelect
+                  id={`${fieldId}-type`}
+                  aria-label="材料类型"
+                  value={item.type}
+                  disabled={locked}
+                  options={Object.entries(materialTypes).map(([type, { label }]) => ({
+                    value: type,
+                    label,
+                  }))}
+                  onChange={(value) => updateItem(item.id, { type: value as MaterialType })}
+                />
               </div>
               <div>
                 <label htmlFor={`${fieldId}-title`}>标题</label>

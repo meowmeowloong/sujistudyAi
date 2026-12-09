@@ -1,6 +1,7 @@
 package com.sujistudy.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.sujistudy.archive.ArchiveContentProcessor;
@@ -8,6 +9,7 @@ import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
+import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -33,10 +39,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -44,13 +52,14 @@ import static org.mockito.Mockito.when;
 class ArchiveImportServiceTest {
 
     private static final long MATERIAL_ID = 3L;
-    private static final String ARCHIVE_KEY = "materials/3/upload";
+    private static final String ARCHIVE_KEY = "materials/3/materials/3/upload";
 
     private final MaterialMapper materialMapper = mock(MaterialMapper.class);
     private final MaterialBlockMapper blockMapper = mock(MaterialBlockMapper.class);
     private final StorageProvider storageProvider = mock(StorageProvider.class);
+    private final MaterialService materialService = mock(MaterialService.class);
     private final ArchiveImportService service = new ArchiveImportService(
-            materialMapper, blockMapper, storageProvider, new ArchiveContentProcessor());
+            materialMapper, blockMapper, storageProvider, new ArchiveContentProcessor(), materialService);
     private final Material material = new Material();
 
     @BeforeEach
@@ -60,6 +69,8 @@ class ArchiveImportServiceTest {
         TableInfoHelper.initTableInfo(assistant, MaterialBlock.class);
         material.setId(MATERIAL_ID);
         material.setObjectKey(ARCHIVE_KEY);
+        material.setMaterialType(MaterialType.PAST_EXAM);
+        material.setUserId(9L);
     }
 
     @ParameterizedTest
@@ -95,15 +106,102 @@ class ArchiveImportServiceTest {
 
     @Test
     void leavesReplacementUntouchedWhenArchiveSourceChanges() throws IOException {
+        when(materialMapper.selectById(MATERIAL_ID)).thenReturn(material);
         when(storageProvider.getObject(ARCHIVE_KEY)).thenReturn(new ByteArrayInputStream(
                 chineseArchive(Charset.forName("GBK"), "# 课程讲义", null)));
         when(materialMapper.update(isNull(), any())).thenReturn(0);
 
-        assertThat(service.prepareUploadedArchive(material)).isFalse();
+        assertThat(service.prepareUploadedArchive(material).handled()).isFalse();
 
         assertThat(material.getObjectKey()).isEqualTo(ARCHIVE_KEY);
         verify(storageProvider, never()).putObject(anyString(), any(), anyLong(), anyString());
         verifyNoInteractions(blockMapper);
+    }
+
+    @Test
+    void returnsNotHandledForArchiveAlreadySplitAway() throws IOException {
+        when(materialMapper.selectById(MATERIAL_ID)).thenReturn(null);
+
+        assertThat(service.prepareUploadedArchive(material).handled()).isFalse();
+
+        verify(storageProvider, never()).getObject(anyString());
+        verify(storageProvider, never()).putObject(anyString(), any(), anyLong(), anyString());
+        verifyNoInteractions(blockMapper, materialService);
+    }
+
+    @Test
+    void splitsArchiveWithThreeMarkdownsIntoSeparateMaterials() throws IOException {
+        byte[] image = imageBytes();
+        Map<String, String> markdowns = new LinkedHashMap<>();
+        markdowns.put("课程/03-第三章.md", "# 第三章\n![图](配图/示意图.png)");
+        markdowns.put("课程/01-第一章.md", "# 第一章\n没有图片");
+        markdowns.put("课程/02-第二章.md", "# 第二章");
+        byte[] archive = archiveWithMarkdowns(markdowns, "课程/配图/示意图.png", image);
+
+        when(materialMapper.selectById(MATERIAL_ID)).thenReturn(material);
+        when(storageProvider.getObject(ARCHIVE_KEY)).thenReturn(new ByteArrayInputStream(archive));
+        List<String> createdTitles = new ArrayList<>();
+        when(materialService.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> {
+                    createdTitles.add(invocation.getArgument(1));
+                    long id = 100L + createdTitles.size();
+                    Material created = new Material();
+                    created.setId(id);
+                    created.setTitle(invocation.getArgument(1));
+                    created.setMaterialType(MaterialType.PAST_EXAM);
+                    created.setUserId(9L);
+                    return created;
+                });
+
+        var result = service.prepareUploadedArchive(material);
+
+        assertThat(result.handled()).isTrue();
+        assertThat(result.split()).isTrue();
+        assertThat(result.materialIds()).containsExactly(101L, 102L, 103L);
+        // 标题保留 .md 后缀，前端才能识别为 Markdown 材料并给出预览入口。
+        assertThat(createdTitles).containsExactly("01-第一章.md", "02-第二章.md", "03-第三章.md");
+        verify(materialService, times(3))
+                .create(eq("PAST_EXAM"), anyString(), eq(9L));
+
+        String chapterThreeKey = "materials/103/content.md";
+        verify(storageProvider).putObject(eq("materials/103/assets/___.png"), any(), eq((long) image.length), eq("image/png"));
+        for (long id : List.of(101L, 102L, 103L)) {
+            verify(storageProvider).putObject(eq("materials/" + id + "/content.md"), any(), anyLong(), eq("text/markdown"));
+        }
+        verify(storageProvider).putObject(eq(chapterThreeKey), any(), anyLong(), eq("text/markdown"));
+
+        List<LambdaUpdateWrapper<Material>> updates = captureUpdates(3);
+        for (LambdaUpdateWrapper<Material> update : updates) {
+            assertThat(update.getParamNameValuePairs().values())
+                    .contains(MaterialPreprocessService.STATUS_READY)
+                    .anyMatch(value -> value instanceof String text && text.endsWith("/content.md"));
+        }
+
+        verify(materialMapper, never()).delete(any());
+        verify(materialService).delete(MATERIAL_ID, 9L);
+        // 三条拆出材料各自清一次图片块；容器材料的块由删除逻辑处理。
+        verify(blockMapper, times(3)).delete(argThat(wrapper -> true));
+        verify(blockMapper).insert(any(MaterialBlock.class));
+    }
+
+    @Test
+    void keepsSingleMarkdownArchiveAsOneMaterial() throws IOException {
+        byte[] image = imageBytes();
+        byte[] archive = chineseArchive(Charset.forName("UTF-8"), "# 课程讲义\n![示意](配图/示意图.png)", image);
+        when(materialMapper.selectById(MATERIAL_ID)).thenReturn(material);
+        when(storageProvider.getObject(ARCHIVE_KEY)).thenReturn(new ByteArrayInputStream(archive));
+        when(materialMapper.update(isNull(), any())).thenReturn(1);
+
+        var result = service.prepareUploadedArchive(material);
+
+        assertThat(result.handled()).isTrue();
+        assertThat(result.split()).isFalse();
+        assertThat(result.materialIds()).containsExactly(MATERIAL_ID);
+        assertThat(material.getObjectKey()).isEqualTo(ARCHIVE_KEY + "/content.md");
+        verifyNoInteractions(materialService);
+        verify(materialMapper, never()).delete(any());
+        verify(storageProvider, never()).deleteObject(anyString());
+        verify(storageProvider, never()).deleteByPrefix(anyString());
     }
 
     @Test
@@ -139,6 +237,7 @@ class ArchiveImportServiceTest {
             }
             zip.closeEntry();
         }
+        when(materialMapper.selectById(MATERIAL_ID)).thenReturn(material);
         when(storageProvider.getObject(ARCHIVE_KEY)).thenReturn(new ByteArrayInputStream(bytes.toByteArray()));
 
         assertThatThrownBy(() -> service.prepareUploadedArchive(material))
@@ -180,6 +279,31 @@ class ArchiveImportServiceTest {
             }
         }
         return bytes.toByteArray();
+    }
+
+    private static byte[] archiveWithMarkdowns(Map<String, String> markdowns, String imageName, byte[] image)
+            throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+            for (Map.Entry<String, String> markdown : markdowns.entrySet()) {
+                zip.putNextEntry(new ZipEntry(markdown.getKey()));
+                zip.write(markdown.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+            zip.putNextEntry(new ZipEntry(imageName));
+            zip.write(image);
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
+    private List<LambdaUpdateWrapper<Material>> captureUpdates(int expected) {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<Material>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(materialMapper, times(expected)).update(isNull(), captor.capture());
+        return captor.getAllValues().stream()
+                .map(wrapper -> (LambdaUpdateWrapper<Material>) wrapper)
+                .toList();
     }
 
     private byte[] imageBytes() throws IOException {
