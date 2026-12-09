@@ -348,6 +348,38 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -WithMysql
 
 > **同名容器冲突**：若某个中间件容器不是由 `infra/docker-compose.yml` 创建（例如早先手工 `docker run` 起的同名容器），`docker compose up -d` 会因名称被占用而报错。脚本在四个端口都已监听时打印原因并继续部署，不会删除该容器；需要由 compose 统一管理时先自行删除外部容器再重跑。`--clean` 同样只处理 compose 管理的容器。
 
+<a id="backend-container"></a>
+
+### 后端容器化部署
+
+后端也可以跑在容器里，前端仍由 nginx 托管静态目录。镜像基于 `eclipse-temurin:17-jre-jammy`，内含 `ffmpeg`、`tesseract` 与中英文语言包，以非 root 用户运行。
+
+```bash
+# 仓库根目录，先产出 jar
+cd server
+./mvnw -DskipTests package
+docker build -t sujistudy-backend:latest .
+```
+
+`infra/docker-compose.backend.yml` 是叠加文件，与中间件编排一起使用：
+
+```bash
+cd infra
+docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -d backend
+```
+
+叠加文件做了四件事：容器接入 `infra_default` 网络，按 `mysql`／`redis`／`rabbitmq`／`minio`／`qdrant` 别名访问中间件；`8080` 只绑 `127.0.0.1`，仍由 nginx 反代；Magpie 走 docker 网关 `172.18.0.1:3425`；`mem_limit` 设 900m。
+
+从 systemd 版本迁移时有三处必须同步改动，否则模型调用与视频播放会失败：
+
+| 位置 | 改成 | 原因 |
+|---|---|---|
+| `magpie.service` | 加 `Environment=MAGPIE_ADDR=172.18.0.1:3425` | 容器访问不到宿主的 `127.0.0.1` |
+| ufw | `allow from 172.18.0.0/16 to 172.18.0.1 port 3425` | 默认拒绝转发会拦住容器到宿主 |
+| nginx `/_minio_internal/` | `proxy_set_header Host minio:9000;` | 预签名按 `minio:9000` 签发，Host 不一致会 403 |
+
+回滚到 systemd 只需停容器、启服务；Magpie 的网关地址与 ufw 规则可以保留，nginx 的 Host 头要改回 `127.0.0.1:9000`。
+
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
 
 ---
@@ -389,6 +421,8 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy-local.ps1 -WithMysql
 | 运行前端单测 | `npm --prefix client run test` | Vitest 覆盖上传、管理后台、初始化向导和材料预览等流程 |
 | 运行后端单测 | `cd server && ./mvnw test` | Maven Surefire 报告位于 `server/target/surefire-reports/` |
 | 运行全量验证 | `bash scripts/verify.sh` | 执行 `mvn clean verify` |
+| 构建后端镜像 | `cd server && docker build -t sujistudy-backend:latest .` | 需先打包 jar，镜像内含 ffmpeg 与 tesseract |
+| 启动后端容器 | `docker compose -f infra/docker-compose.yml -f infra/docker-compose.backend.yml up -d backend` | 见「后端容器化部署」 |
 | 一键本地部署 | `bash scripts/deploy-local.sh` | 环境检查、中间件、后端与前端一次拉起，加 `--stop`／`--clean` 停止 |
 | 数据库备份 | `bash scripts/backup.sh` | 生成 MySQL 压缩逻辑备份与 MinIO／Qdrant 数据目录摘要 |
 | 运行健康巡检 | `bash scripts/check-health.sh` | 检查后端、中间件、Magpie 与磁盘余量，异常时返回非零退出码 |

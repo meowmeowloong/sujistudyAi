@@ -46,7 +46,8 @@ server {
         internal;
         proxy_pass http://127.0.0.1:9000/;
         proxy_http_version 1.1;
-        # Host 必须与后端 SUJISTUDY_MINIO_ENDPOINT 中的主机与端口一致，以便 MinIO 正常校验 SigV4 签名。
+        # Host 必须与后端 SUJISTUDY_MINIO_ENDPOINT 的主机与端口逐字一致，否则 MinIO 校验 SigV4 签名失败。
+        # 后端跑在宿主进程时写 127.0.0.1:9000；后端跑在容器里、endpoint 为 http://minio:9000 时写 minio:9000。
         proxy_set_header Host 127.0.0.1:9000;
         proxy_set_header Connection "";
         proxy_set_header Authorization "";

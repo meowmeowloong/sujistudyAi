@@ -1,0 +1,31 @@
+# 后端容器编排叠加文件，配合 infra/docker-compose.yml 使用：
+#   sudo docker compose -f docker-compose.yml -f docker-compose.backend.yml up -d backend
+# 中间件按容器别名互访，Magpie 走 docker 网关 172.18.0.1。
+services:
+  backend:
+    image: sujistudy-backend:latest
+    container_name: sujistudy-backend
+    hostname: sujistudy-backend
+    restart: unless-stopped
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - /etc/sujistudy/sujistudy.env
+    environment:
+      # 容器内按服务名访问中间件，覆盖 env_file 里的 127.0.0.1。
+      SUJISTUDY_DB_URL: "jdbc:mysql://mysql:3306/sujistudy?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+      SUJISTUDY_REDIS_HOST: redis
+      SUJISTUDY_RABBITMQ_HOST: rabbitmq
+      SUJISTUDY_MINIO_ENDPOINT: http://minio:9000
+      SUJISTUDY_QDRANT_URL: http://qdrant:6333
+      # Magpie 是宿主进程，从容器经 docker 网关访问。
+      SUJISTUDY_MAGPIE_BASE_URL: http://172.18.0.1:3425
+      SUJISTUDY_ASR_BASE_URL: http://172.18.0.1:3425
+    mem_limit: 900m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/setup/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
