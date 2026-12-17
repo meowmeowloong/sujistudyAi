@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus, initUpload,
-  listActiveUploads, listIlearnTerms, uploadPart,
+  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus,
+  initUpload, listActiveUploads, listIlearnTerms, presignUploadPart, putPresignedPart, uploadPart,
 } from './api';
-import type { Material } from './api';
+import type { Material, PresignedUploadPart } from './api';
 import { clearLocalVideos, getLocalVideoUrl } from './lib/localVideoCache';
 import MaterialUpload from './MaterialUpload';
 
@@ -20,11 +20,27 @@ vi.mock('./api', async (importOriginal) => ({
   initUpload: vi.fn(),
   listActiveUploads: vi.fn(),
   listIlearnTerms: vi.fn(),
+  presignUploadPart: vi.fn(),
+  putPresignedPart: vi.fn(),
   uploadPart: vi.fn(),
 }));
 
 const pendingUploadsKey = 'sujistudy.pendingUploads';
 const partSize = 5 * 1024 * 1024;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+function presignedPart(partNo: number, uploadId = 'upload-1'): PresignedUploadPart {
+  return { url: `https://minio.example/${uploadId}/part-${partNo}`, expiresInSeconds: 300, partNo };
+}
 
 describe('材料上传', () => {
   beforeEach(() => {
@@ -39,6 +55,10 @@ describe('材料上传', () => {
     vi.mocked(uploadPart).mockImplementation(async (_uploadId, partNo) => ({ partNo, received: true }));
     vi.mocked(completeUpload).mockResolvedValue({ objectKey: 'object' });
     vi.mocked(listActiveUploads).mockResolvedValue([]);
+    vi.mocked(presignUploadPart).mockRejectedValue(
+      new ApiError('未开启 MinIO 预签名直传', 501, 'UPLOAD_PRESIGN_UNSUPPORTED'),
+    );
+    vi.mocked(putPresignedPart).mockResolvedValue();
   });
 
   afterEach(() => {
@@ -131,6 +151,177 @@ describe('材料上传', () => {
     expect(initUpload).toHaveBeenCalledTimes(2);
     expect(vi.mocked(uploadPart).mock.calls.filter(([id]) => id === 'upload-1').map(([, number]) => number))
       .toEqual([1, 2, 2]);
+  });
+
+  it('优先请求预签名并携带指纹与大小，直传 MinIO 成功后不再走后端中转', async () => {
+    vi.mocked(presignUploadPart).mockImplementation(async (_uploadId, partNo) => ({
+      url: `https://minio.example/upload-1/part-${partNo}`,
+      expiresInSeconds: 300,
+      partNo,
+    }));
+    const onUploaded = vi.fn();
+    render(<MaterialUpload onUploaded={onUploaded} />);
+    const file = new File(['hello'], '讲义.pdf');
+    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
+    expect(initUpload).toHaveBeenCalledWith(1, 1, {
+      fileHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      fileSize: 5,
+    });
+    expect(presignUploadPart).toHaveBeenCalledWith('upload-1', 1, {
+      fileHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      fileSize: 5,
+      partSize: 5,
+    }, expect.any(AbortSignal));
+    expect(putPresignedPart).toHaveBeenCalledWith(
+      'https://minio.example/upload-1/part-1',
+      expect.objectContaining({ size: 5 }),
+      expect.any(AbortSignal),
+    );
+    expect(uploadPart).not.toHaveBeenCalled();
+    expect(completeUpload).toHaveBeenCalledWith('upload-1');
+  });
+
+  it('预签名直传 PUT 失败时平滑回退到后端分片上传', async () => {
+    vi.mocked(presignUploadPart).mockResolvedValue({
+      url: 'https://minio.example/upload-1/part-1',
+      expiresInSeconds: 300,
+      partNo: 1,
+    });
+    vi.mocked(putPresignedPart).mockRejectedValue(new Error('直传分片到 MinIO 失败（HTTP 403）'));
+    const onUploaded = vi.fn();
+    render(<MaterialUpload onUploaded={onUploaded} />);
+    fireEvent.change(screen.getByLabelText('选择文件'), {
+      target: { files: [new File(['fallback'], '课件.pdf')] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
+    expect(uploadPart).toHaveBeenCalledWith('upload-1', 1, expect.objectContaining({ size: 8 }));
+    expect(completeUpload).toHaveBeenCalledWith('upload-1');
+  });
+
+  it('五个分片直传时最多三片同时在飞，全部完成后才请求合并', async () => {
+    const releasePuts = deferred<void>();
+    let inFlight = 0;
+    let peak = 0;
+    vi.mocked(presignUploadPart).mockImplementation(async (_uploadId, partNo) => presignedPart(partNo));
+    vi.mocked(putPresignedPart).mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        await releasePuts.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    const file = new File([new Uint8Array(4 * partSize + 1)], '五片讲义.pdf');
+    const onUploaded = vi.fn();
+    render(<MaterialUpload onUploaded={onUploaded} />);
+    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
+
+    try {
+      await waitFor(() => expect(putPresignedPart).toHaveBeenCalledTimes(3));
+      expect(inFlight).toBe(3);
+      expect(completeUpload).not.toHaveBeenCalled();
+    } finally {
+      releasePuts.resolve();
+    }
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(inFlight).toBe(0);
+    expect(vi.mocked(putPresignedPart).mock.calls.map(([url]) => url).sort())
+      .toEqual([1, 2, 3, 4, 5].map((partNo) => presignedPart(partNo).url));
+    expect(uploadPart).not.toHaveBeenCalled();
+    expect(completeUpload).toHaveBeenCalledOnce();
+    expect(completeUpload).toHaveBeenCalledWith('upload-1');
+  });
+
+  it('并发直传遇到 409 立即取消在飞请求，并跳过晚到签名及未开始的分片', async () => {
+    const conflict = deferred<PresignedUploadPart>();
+    const latePresign = deferred<PresignedUploadPart>();
+    const releasePut = deferred<void>();
+    vi.mocked(presignUploadPart).mockImplementation(async (uploadId, partNo) => {
+      if (uploadId === 'upload-1' && partNo === 2) return conflict.promise;
+      if (uploadId === 'upload-1' && partNo === 3) return latePresign.promise;
+      return presignedPart(partNo, uploadId);
+    });
+    vi.mocked(putPresignedPart).mockImplementation(async (url) => {
+      if (url === presignedPart(1).url) await releasePut.promise;
+    });
+    const onUploaded = vi.fn();
+    const file = new File([new Uint8Array(4 * partSize + 1)], '指纹冲突讲义.pdf');
+    const otherFile = new File(['ok'], '另一份讲义.pdf');
+    const conflictMessage = '文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。';
+    render(<MaterialUpload onUploaded={onUploaded} />);
+    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file, otherFile] } });
+    fireEvent.click(screen.getByRole('button', { name: '上传 2 个文件' }));
+
+    try {
+      await waitFor(() => {
+        expect(presignUploadPart).toHaveBeenCalledTimes(3);
+        expect(putPresignedPart).toHaveBeenCalledOnce();
+      });
+      const [, , inFlightPut] = vi.mocked(putPresignedPart).mock.calls[0];
+      const [, , , inFlightPresign] = vi.mocked(presignUploadPart).mock.calls[2];
+      expect(inFlightPut?.aborted).toBe(false);
+      expect(inFlightPresign?.aborted).toBe(false);
+      conflict.reject(new ApiError(conflictMessage, 409, 'UPLOAD_FINGERPRINT_MISMATCH'));
+
+      await waitFor(() => {
+        expect(inFlightPut?.aborted).toBe(true);
+        expect(inFlightPresign?.aborted).toBe(true);
+      });
+    } finally {
+      conflict.resolve(presignedPart(2));
+      latePresign.resolve(presignedPart(3));
+      releasePut.resolve();
+    }
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(conflictMessage);
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
+    expect(onUploaded).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
+    expect(vi.mocked(presignUploadPart).mock.calls.map(([uploadId, partNo]) => [uploadId, partNo]))
+      .toEqual([['upload-1', 1], ['upload-1', 2], ['upload-1', 3], ['upload-2', 1]]);
+    expect(vi.mocked(putPresignedPart).mock.calls.map(([url]) => url))
+      .toEqual([presignedPart(1).url, presignedPart(1, 'upload-2').url]);
+    expect(uploadPart).not.toHaveBeenCalled();
+    expect(completeUpload).toHaveBeenCalledOnce();
+    expect(completeUpload).toHaveBeenCalledWith('upload-2');
+  });
+
+  it('续传命中 409 指纹冲突时显示中文错误并阻止后端分片拼串', async () => {
+    const file = new File(['abcde'], '原讲义.pdf');
+    localStorage.setItem(pendingUploadsKey, JSON.stringify([{
+      userId: 7, materialId: 21, uploadId: 'conflict-upload', filename: file.name, title: '原讲义',
+      type: 'LECTURE_PDF', totalParts: 1, fileSize: 5,
+    }]));
+    vi.mocked(listActiveUploads).mockResolvedValue([{
+      uploadId: 'conflict-upload', materialId: 21, materialTitle: '原讲义', materialType: 'LECTURE_PDF',
+      totalParts: 1, doneParts: 0, uploadedParts: [], createdAt: '2026-12-03T10:00:00',
+    }]);
+    vi.mocked(getUploadStatus).mockResolvedValue({
+      uploadId: 'conflict-upload', materialId: 21, totalParts: 1, doneParts: 0, status: 'INIT', uploadedParts: [],
+    });
+    vi.mocked(presignUploadPart).mockRejectedValue(new ApiError(
+      '文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。',
+      409,
+      'UPLOAD_FINGERPRINT_MISMATCH',
+    ));
+    render(<MaterialUpload userId={7} />);
+
+    const input = await screen.findByLabelText(`原文件：${file.name}`);
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(screen.getByRole('alert'))
+      .toHaveTextContent('文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。'));
+    expect(uploadPart).not.toHaveBeenCalled();
+    expect(completeUpload).not.toHaveBeenCalled();
+    expect(screen.getByText('原讲义')).toBeVisible();
   });
 
   it('仅在传输时拦截刷新，并在完成前只保存用户与上传元数据', async () => {

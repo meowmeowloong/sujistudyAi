@@ -35,9 +35,11 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
@@ -383,6 +385,146 @@ class UploadServiceTest {
                 () -> service.uploadPart(UPLOAD_ID, 1, new ByteArrayInputStream(new byte[]{1}), 1L,
                         "application/octet-stream", USER_ID));
         assertThrows(IllegalArgumentException.class, () -> service.complete(UPLOAD_ID, USER_ID));
+    }
+
+    @Test
+    void persistsFileFingerprintAndSizeWhenCreatingSession() {
+        when(storageProvider.initMultipart(null)).thenReturn("upload-new");
+
+        service.createSession(MATERIAL_ID, 2, USER_ID, "  abc123  ", 4096L);
+
+        var captor = ArgumentCaptor.forClass(UploadSession.class);
+        verify(uploadSessionMapper).insert(captor.capture());
+        UploadSession inserted = captor.getValue();
+        assertEquals("abc123", inserted.getFileHash());
+        assertEquals(4096L, inserted.getFileSize());
+        assertEquals("INIT", inserted.getStatus());
+        assertEquals(2, inserted.getTotalParts());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.createSession(MATERIAL_ID, 2, USER_ID, "h".repeat(129), 1L));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.createSession(MATERIAL_ID, 2, USER_ID, "abc", -1L));
+    }
+
+    @Test
+    void presignPartReturnsShortLivedUrlWithoutExclusiveSessionLock() {
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.of("https://files.example.com/sujistudy/uploads/upload-1/part-1?sig=1"));
+
+        var result = service.presignPart(UPLOAD_ID, 1, "hash-a", 1024L, 100L, USER_ID);
+
+        assertEquals("https://files.example.com/sujistudy/uploads/upload-1/part-1?sig=1", result.url());
+        assertEquals(300, result.expiresInSeconds());
+        assertEquals(1, result.partNo());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<UploadSession>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(uploadSessionMapper).selectOne(captor.capture());
+        assertThat(captor.getValue().getSqlSegment().toUpperCase())
+                .doesNotContain("FOR UPDATE")
+                .doesNotContain("LOCK IN SHARE MODE");
+        verify(uploadSessionMapper, never()).updateById(any(UploadSession.class));
+        verify(uploadSessionMapper, never()).updateDoneParts(anyString(), anyInt());
+    }
+
+    @Test
+    void rejectsResumeAndPresignWhenFingerprintOrSizeMismatches() {
+        session.setFileHash("hash-a");
+        session.setFileSize(1024L);
+
+        var hashMismatch = assertThrows(UploadFingerprintConflictException.class,
+                () -> service.verifyResume(UPLOAD_ID, "hash-b", 1024L, USER_ID));
+        assertTrue(hashMismatch.getMessage().contains("指纹"));
+        assertThrows(UploadFingerprintConflictException.class,
+                () -> service.verifyResume(UPLOAD_ID, "hash-a", 2048L, USER_ID));
+        assertThrows(UploadFingerprintConflictException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, "hash-b", 1024L, 100L, USER_ID));
+        assertThrows(UploadFingerprintConflictException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID));
+        verify(storageProvider, never()).presignPartUrl(anyString(), anyInt(), any(Duration.class));
+
+        assertSame(session, service.verifyResume(UPLOAD_ID, "HASH-A", 1024L, USER_ID));
+        session.setFileHash(null);
+        session.setFileSize(null);
+        assertSame(session, service.verifyResume(UPLOAD_ID, "legacy-any", 123L, USER_ID));
+    }
+
+    @Test
+    void presignReportsUnsupportedWhenStorageDoesNotIssueUrls() {
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.empty());
+
+        var exception = assertThrows(UploadPresignUnsupportedException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID));
+
+        assertTrue(exception.getMessage().contains("预签名"));
+    }
+
+    @Test
+    void presignValidatesOwnershipStatePartRangeAndQuota() {
+        session.setStatus("DONE");
+        assertThrows(IllegalArgumentException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID));
+        session.setStatus("EXPIRED");
+        assertThrows(IllegalArgumentException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID));
+        session.setStatus("INIT");
+        assertThrows(IllegalArgumentException.class,
+                () -> service.presignPart(UPLOAD_ID, 3, null, null, 100L, USER_ID));
+        verify(storageProvider, never()).presignPartUrl(anyString(), anyInt(), any(Duration.class));
+
+        material.setUserId(8L);
+        assertThrows(MaterialNotFoundException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID));
+        material.setUserId(USER_ID);
+
+        var limited = new UploadService(materialMapper, new MaterialService(materialMapper),
+                uploadSessionMapper, storageProvider, preprocessProducer, materialBlockMapper, questionMapper,
+                videoSegmentMapper, videoFrameMapper, videoSummaryMapper, transactionManager,
+                10, 5, 1000L, 24L, null);
+        when(materialMapper.selectList(any())).thenReturn(List.of());
+        when(uploadSessionMapper.selectList(any())).thenReturn(List.of());
+        when(storageProvider.uploadedPartsSize(UPLOAD_ID)).thenReturn(900L);
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.of("https://files.example.com/part-1"));
+
+        var quotaExceeded = assertThrows(IllegalArgumentException.class,
+                () -> limited.presignPart(UPLOAD_ID, 1, null, null, 200L, USER_ID));
+        assertTrue(quotaExceeded.getMessage().contains("存储空间已达上限"));
+
+        assertEquals("https://files.example.com/part-1",
+                limited.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID).url());
+    }
+
+    @Test
+    void blocksPresignWhenDefaultFiveGigabyteQuotaWouldBeExceeded() {
+        long fiveGigabytes = 5_368_709_120L;
+        when(storageProvider.uploadedPartsSize(UPLOAD_ID)).thenReturn(fiveGigabytes - 100L);
+
+        var exceeded = assertThrows(IllegalArgumentException.class,
+                () -> service.presignPart(UPLOAD_ID, 1, null, null, 101L, USER_ID));
+        assertTrue(exceeded.getMessage().contains("存储空间已达上限"));
+        verify(storageProvider, never()).presignPartUrl(anyString(), anyInt(), any(Duration.class));
+
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.of("https://files.example.com/part-1"));
+        assertEquals("https://files.example.com/part-1",
+                service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID).url());
+    }
+
+    @Test
+    void presignBatchValidatesAllPartNumbersAndReturnsDistinctPartsInOrder() {
+        when(storageProvider.presignPartUrl(eq(UPLOAD_ID), anyInt(), eq(Duration.ofSeconds(300))))
+                .thenAnswer(call -> Optional.of("https://files.example.com/part-" + call.getArgument(1)));
+
+        var result = service.presignParts(UPLOAD_ID, List.of(2, 1, 2), null, null, 100L, USER_ID);
+
+        assertEquals(300, result.expiresInSeconds());
+        assertEquals(List.of(1, 2), result.parts().stream().map(UploadService.PresignedPart::partNo).toList());
+        assertThrows(IllegalArgumentException.class,
+                () -> service.presignParts(UPLOAD_ID, List.of(1, 3), null, null, 100L, USER_ID));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.presignParts(UPLOAD_ID, List.of(), null, null, 100L, USER_ID));
     }
 
     private List<LambdaUpdateWrapper<Material>> captureMaterialUpdates(int count) {

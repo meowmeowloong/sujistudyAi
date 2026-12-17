@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 
 public interface StorageProvider {
 
@@ -50,6 +51,11 @@ public interface StorageProvider {
     // 返回带短效只读签名的对象下载地址，不支持预签名时返回 null。
     default String presignedGetUrl(String objectKey, Duration expiry) {
         return null;
+    }
+
+    // 返回分片短效预签名 PUT 地址，不支持或未开启直传时返回空。
+    default Optional<String> presignPartUrl(String uploadId, int partNo, Duration expiry) {
+        return Optional.empty();
     }
 
     // 返回带短效签名查询串的内部直连路径（/<bucket>/<objectKey>?...），不支持预签名时回退 internalPath。

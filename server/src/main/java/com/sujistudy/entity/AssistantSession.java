@@ -19,6 +19,10 @@ public class AssistantSession {
     private String title;
     @TableField("message_count")
     private Integer messageCount;
+    @TableField("session_summary")
+    private String sessionSummary;
+    @TableField("summary_up_to_msg_id")
+    private Long summaryUpToMsgId;
     @TableField("created_at")
     private LocalDateTime createdAt;
     @TableField("updated_at")
@@ -62,6 +66,22 @@ public class AssistantSession {
 
     public void setMessageCount(Integer messageCount) {
         this.messageCount = messageCount;
+    }
+
+    public String getSessionSummary() {
+        return sessionSummary;
+    }
+
+    public void setSessionSummary(String sessionSummary) {
+        this.sessionSummary = sessionSummary;
+    }
+
+    public Long getSummaryUpToMsgId() {
+        return summaryUpToMsgId;
+    }
+
+    public void setSummaryUpToMsgId(Long summaryUpToMsgId) {
+        this.summaryUpToMsgId = summaryUpToMsgId;
     }
 
     public LocalDateTime getCreatedAt() {

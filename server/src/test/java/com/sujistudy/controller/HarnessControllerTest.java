@@ -98,6 +98,20 @@ class HarnessControllerTest {
     }
 
     @Test
+    void readsExactPaperPairUsingTheOwnedRunId() throws Exception {
+        givenRunOwnedBy(7L);
+        when(papers.get("run-1", 12L)).thenReturn(new PaperService.PaperPair(
+                new PaperService.PaperView(11L, null, "ANSWER", List.of()),
+                new PaperService.PaperView(12L, null, "BLANK", List.of())));
+
+        mvc.perform(get("/api/harness/runs/RUN-1/papers/12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.blank.id").value(12))
+                .andExpect(jsonPath("$.answer.id").value(11));
+        verify(papers).get("run-1", 12L);
+    }
+
+    @Test
     void existingPaperLockReturns409BeforeChargingQuota() throws Exception {
         givenRunOwnedBy(7L);
         when(values.setIfAbsent(eq(PAPER_LOCK_KEY), anyString(), eq(180_000L), eq(MILLISECONDS))).thenReturn(false);
@@ -161,6 +175,7 @@ class HarnessControllerTest {
         mvc.perform(get("/api/harness/runs/run-1")).andExpect(status().isNotFound());
         mvc.perform(get("/api/harness/runs/run-1/pack")).andExpect(status().isNotFound());
         mvc.perform(get("/api/harness/runs/run-1/papers")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/harness/runs/run-1/papers/12")).andExpect(status().isNotFound());
         mvc.perform(post("/api/harness/runs/run-1/papers")
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isNotFound());

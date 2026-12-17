@@ -3,6 +3,8 @@ package com.sujistudy.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.sujistudy.auth.UserContext;
+import com.sujistudy.entity.HarnessRun;
 import com.sujistudy.entity.MockAttempt;
 import com.sujistudy.entity.MockAttemptAnswer;
 import com.sujistudy.knowledge.KnowledgeStateService;
@@ -41,8 +43,11 @@ class MockAttemptServiceTest {
     private final MockAttemptAnswerMapper answers = mock(MockAttemptAnswerMapper.class);
     private final LlmSupport llm = mock(LlmSupport.class);
     private final KnowledgeStateService knowledge = mock(KnowledgeStateService.class);
+    private final QuotaService quota = mock(QuotaService.class);
     private final MockAttemptService service = new MockAttemptService(orchestrator, papers, attempts, answers, llm,
             knowledge);
+    private final MockAttemptService quotaService = new MockAttemptService(orchestrator, papers, attempts, answers, llm,
+            knowledge, quota);
 
     @BeforeEach
     void initQueryMetadata() {
@@ -115,6 +120,89 @@ class MockAttemptServiceTest {
         verify(llm).complete(prompt.capture());
         assertThat(prompt.getValue()).contains("题干二", "题干三", "参考结论二", "参考结论三",
                 "步骤二", "步骤三", "学生答案二", "学生答案三", "[\"A\",\"B\"]").doesNotContain("题干一", "题干四");
+    }
+
+    @Test
+    void rejectsOutOfPaperAnswersBeforeModelGradingAndWrites() {
+        givenPaper(question(1, null, "参考结论"));
+
+        assertThatThrownBy(() -> service.submit(RUN_ID, USER_ID, BLANK_ID, List.of(
+                new SubmittedAnswer(1, "学生作答"), new SubmittedAnswer(2, "卷外作答"))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("作答包含卷外题号");
+
+        verifyNoInteractions(llm, attempts, answers, knowledge);
+    }
+
+    @Test
+    void subjectiveGradingAdmitsDailyQuotaAndPropagatesOwnKeyContext() {
+        givenPaper(question(2, null, "参考结论二"));
+        stubSavedId();
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(4, true));
+        when(llm.complete(any())).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+            return """
+                    {"results":[{"questionNo":2,"correct":true,"reason":"结论一致"}]}
+                    """;
+        });
+        UserContext.set(USER_ID);
+        try {
+            var result = quotaService.submit(RUN_ID, USER_ID, BLANK_ID,
+                    List.of(new SubmittedAnswer(2, "学生答案二")));
+            assertThat(result.correct()).isEqualTo(1);
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isFalse();
+        } finally {
+            UserContext.clear();
+        }
+
+        verify(quota).admit(USER_ID);
+    }
+
+    @Test
+    void subjectiveGradingUsesSharedModelWhenAdmissionDoesNotRequireOwnKey() {
+        givenPaper(question(2, null, "参考结论二"));
+        stubSavedId();
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(19, false));
+        when(llm.complete(any())).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isFalse();
+            return """
+                    {"results":[{"questionNo":2,"correct":false,"reason":"结论相反"}]}
+                    """;
+        });
+        UserContext.set(USER_ID);
+        try {
+            quotaService.submit(RUN_ID, USER_ID, BLANK_ID, List.of(new SubmittedAnswer(2, "学生答案二")));
+        } finally {
+            UserContext.clear();
+        }
+
+        verify(quota).admit(USER_ID);
+    }
+
+    @Test
+    void rejectsSubjectiveGradingBeforeModelCallWhenDailyQuotaIsExhausted() {
+        givenPaper(question(1, List.of("A", "B"), "B"), question(2, null, "参考结论二"));
+        var rejection = new QuotaExhaustedException();
+        when(quota.admit(USER_ID)).thenThrow(rejection);
+
+        assertThatThrownBy(() -> quotaService.submit(RUN_ID, USER_ID, BLANK_ID,
+                List.of(new SubmittedAnswer(1, "B"), new SubmittedAnswer(2, "学生答案二"))))
+                .isSameAs(rejection);
+
+        verify(quota).admit(USER_ID);
+        verifyNoInteractions(llm, attempts, answers, knowledge);
+    }
+
+    @Test
+    void objectiveOnlyGradingDoesNotConsumeDailyQuota() {
+        givenPaper(question(1, List.of("A", "B"), "B"));
+        stubSavedId();
+
+        quotaService.submit(RUN_ID, USER_ID, BLANK_ID, List.of(new SubmittedAnswer(1, "B")));
+
+        verifyNoInteractions(quota, llm);
     }
 
     @Test
@@ -229,13 +317,52 @@ class MockAttemptServiceTest {
     }
 
     @Test
+    void findsAnExactHistoricalAttemptInTheOwnedRun() {
+        givenOwnedRun();
+        when(attempts.selectOne(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<MockAttempt> query = invocation.getArgument(0);
+            assertThat(query.getSqlSegment()).contains("id =", "run_id =", "user_id =").doesNotContain("ORDER BY");
+            assertThat(query.getParamNameValuePairs().values()).containsExactlyInAnyOrder(15L, RUN_ID, USER_ID);
+            return attempt(15L);
+        });
+        when(answers.selectList(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<MockAttemptAnswer> query = invocation.getArgument(0);
+            assertThat(query.getSqlSegment()).contains("attempt_id =");
+            assertThat(query.getParamNameValuePairs().values()).containsExactly(15L);
+            return List.of(answer(1, "TCP", false));
+        });
+
+        var result = service.get("RUN-1", USER_ID, 15L);
+
+        assertThat(result.attemptId()).isEqualTo(15L);
+        assertThat(result.correct()).isZero();
+    }
+
+    @Test
+    void returnsNotFoundWhenExactAttemptIsOutsideTheRunOrUser() {
+        givenOwnedRun();
+
+        assertThatThrownBy(() -> service.get("RUN-1", USER_ID, 15L))
+                .isInstanceOf(MaterialNotFoundException.class).hasMessage("作答记录不存在");
+
+        verifyNoInteractions(answers);
+    }
+
+    @Test
     void checksOwnershipBeforeReadingPapersOrAttempts() {
         when(orchestrator.requireOwnedRun(RUN_ID, USER_ID)).thenThrow(new MaterialNotFoundException("运行不存在"));
 
         assertThatThrownBy(() -> service.submit(RUN_ID, USER_ID, BLANK_ID, List.of()))
                 .isInstanceOf(MaterialNotFoundException.class);
         assertThatThrownBy(() -> service.latest(RUN_ID, USER_ID)).isInstanceOf(MaterialNotFoundException.class);
+        assertThatThrownBy(() -> service.get(RUN_ID, USER_ID, 20L)).isInstanceOf(MaterialNotFoundException.class);
         verifyNoInteractions(papers, attempts, answers, llm, knowledge);
+    }
+
+    private void givenOwnedRun() {
+        HarnessRun run = new HarnessRun();
+        run.setRunId(RUN_ID);
+        when(orchestrator.requireOwnedRun("RUN-1", USER_ID)).thenReturn(run);
     }
 
     private void givenPaper(PaperService.QuestionView... questions) {

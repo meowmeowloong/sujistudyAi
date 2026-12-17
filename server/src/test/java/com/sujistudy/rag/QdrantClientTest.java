@@ -48,8 +48,10 @@ class QdrantClientTest {
             assertThat(request.timeout()).contains(Duration.ofSeconds(30));
         });
         JsonNode vectors = body(sent.get(1)).path("vectors");
-        assertThat(vectors.path("size").intValue()).isEqualTo(1024);
-        assertThat(vectors.path("distance").textValue()).isEqualTo("Cosine");
+        assertThat(vectors.path("dense").path("size").intValue()).isEqualTo(1024);
+        assertThat(vectors.path("dense").path("distance").textValue()).isEqualTo("Cosine");
+        JsonNode sparse = body(sent.get(1)).path("sparse_vectors").path("sparse");
+        assertThat(sparse.path("modifier").textValue()).isEqualTo("idf");
     }
 
     @Test
@@ -78,13 +80,20 @@ class QdrantClientTest {
         JsonNode points = body(request).path("points");
         assertThat(points.size()).isEqualTo(2);
         assertThat(points.at("/0/id").textValue()).isEqualTo(block.id().toString());
-        assertThat(points.at("/0/vector")).isEqualTo(json.readTree("[0.5,-0.25]"));
+        assertThat(points.at("/0/vector/dense")).isEqualTo(json.readTree("[0.5,-0.25]"));
+        SparseVector blockSparse = SparseVectorEncoder.encode(block.text());
+        assertThat(points.at("/0/vector/sparse"))
+                .isEqualTo(json.readTree(json.writeValueAsString(blockSparse)));
+        assertThat(points.at("/0/vector/sparse/indices").size()).isGreaterThan(0);
         assertThat(points.at("/0/payload")).isEqualTo(json.readTree("""
                 {"material_id":12,"chunk_type":"BLOCK","source_id":31,"text":"网络协议",
                  "page_no":null,"slide_no":2,"block_index":7,"start_ms":null,"end_ms":null}
                 """));
         assertThat(points.at("/1/id").textValue()).isEqualTo(segment.id().toString());
-        assertThat(points.at("/1/vector")).isEqualTo(json.readTree("[0.75,0.125]"));
+        assertThat(points.at("/1/vector/dense")).isEqualTo(json.readTree("[0.75,0.125]"));
+        SparseVector segmentSparse = SparseVectorEncoder.encode(segment.text());
+        assertThat(points.at("/1/vector/sparse"))
+                .isEqualTo(json.readTree(json.writeValueAsString(segmentSparse)));
         assertThat(points.at("/1/payload")).isEqualTo(json.readTree("""
                 {"material_id":12,"chunk_type":"SEGMENT","source_id":60,"text":"语音段",
                  "page_no":null,"slide_no":null,"block_index":null,"start_ms":1500,"end_ms":3500}
@@ -115,9 +124,24 @@ class QdrantClientTest {
         assertThat(first.size()).isEqualTo(128);
         assertThat(second.size()).isEqualTo(2);
         assertThat(first.at("/127/id").textValue()).isEqualTo(chunks.get(127).id().toString());
-        assertThat(first.at("/127/vector/0").floatValue()).isEqualTo(vectors.get(127)[0]);
+        assertThat(first.at("/127/vector/dense/0").floatValue()).isEqualTo(vectors.get(127)[0]);
+        assertThat(first.at("/127/vector/sparse/indices").isArray()).isTrue();
         assertThat(second.at("/0/id").textValue()).isEqualTo(chunks.get(128).id().toString());
-        assertThat(second.at("/0/vector/0").floatValue()).isEqualTo(vectors.get(128)[0]);
+        assertThat(second.at("/0/vector/dense/0").floatValue()).isEqualTo(vectors.get(128)[0]);
+    }
+
+    @Test
+    void upsertsExplicitSparseVectorsAlongsideNamedDenseVectors() throws Exception {
+        respond(response(200, "{}"));
+        Chunk chunk = new Chunk(new UUID(0L, 3L), 12L, ChunkType.BLOCK, 31L, "显式稀疏向量",
+                new Locator(null, 2, 7, null, null));
+        SparseVector sparse = new SparseVector(List.of(7, 19), List.of(0.5f, 0.5f));
+
+        client.upsert(List.of(chunk), List.of(new float[]{0.5f, -0.25f}), List.of(sparse));
+
+        JsonNode vector = body(requests(1).get(0)).at("/points/0/vector");
+        assertThat(vector.path("dense")).isEqualTo(json.readTree("[0.5,-0.25]"));
+        assertThat(vector.path("sparse")).isEqualTo(json.readTree("{\"indices\":[7,19],\"values\":[0.5,0.5]}"));
     }
 
     @Test
@@ -150,6 +174,55 @@ class QdrantClientTest {
     void emptySearchScopeDoesNotMakeARequest() {
         assertThat(client.search(new float[]{0.5f}, List.of(), 20)).isEmpty();
         verifyNoInteractions(http);
+    }
+
+    @Test
+    void queriesDenseAndSparsePathsThroughNativeRrfFusion() throws Exception {
+        Chunk authorized = new Chunk(new UUID(0L, 2L), 42L, ChunkType.SEGMENT, 19L, "混合检索语音段",
+                new Locator(null, null, null, 150L, 200L));
+        respond(response(200, """
+                {"result":{"points":[
+                  {"id":"%s","score":0.032,"payload":{"material_id":42,"chunk_type":"SEGMENT",
+                   "source_id":19,"text":"混合检索语音段","page_no":null,"start_ms":150,"end_ms":200}},
+                  {"id":"%s","score":0.9,"payload":{"material_id":99,"chunk_type":"BLOCK",
+                   "source_id":1,"text":"越权内容","page_no":1,"start_ms":null,"end_ms":null}}
+                ]}}
+                """.formatted(authorized.id(), UUID.randomUUID())));
+        SparseVector sparse = SparseVectorEncoder.encode("混合检索");
+
+        assertThat(client.queryHybrid(new float[]{0.5f}, sparse, List.of(12L, 42L), 30, 20))
+                .containsExactly(new SearchHit(authorized, 0.032));
+
+        HttpRequest request = requests(1).get(0);
+        assertThat(request.method()).isEqualTo("POST");
+        assertThat(request.uri().getPath()).isEqualTo("/collections/test_chunks/points/query");
+        JsonNode body = body(request);
+        assertThat(body.path("query").path("fusion").textValue()).isEqualTo("rrf");
+        assertThat(body.path("limit").intValue()).isEqualTo(20);
+        assertThat(body.path("with_payload").booleanValue()).isTrue();
+        JsonNode prefetch = body.path("prefetch");
+        assertThat(prefetch.size()).isEqualTo(2);
+        assertThat(prefetch.get(0).path("using").textValue()).isEqualTo("dense");
+        assertThat(prefetch.get(0).path("query")).isEqualTo(json.readTree("[0.5]"));
+        assertThat(prefetch.get(0).path("limit").intValue()).isEqualTo(30);
+        assertThat(prefetch.get(0).at("/filter/must/0/key").textValue()).isEqualTo("material_id");
+        assertThat(prefetch.get(0).at("/filter/must/0/match/any")).isEqualTo(json.readTree("[12,42]"));
+        assertThat(prefetch.get(1).path("using").textValue()).isEqualTo("sparse");
+        assertThat(prefetch.get(1).path("limit").intValue()).isEqualTo(30);
+        assertThat(prefetch.get(1).at("/filter/must/0/key").textValue()).isEqualTo("material_id");
+        assertThat(prefetch.get(1).at("/filter/must/0/match/any")).isEqualTo(json.readTree("[12,42]"));
+        assertThat(prefetch.get(1).path("query"))
+                .isEqualTo(json.readTree(json.writeValueAsString(sparse)));
+    }
+
+    @Test
+    void emptyHybridScopeDoesNotMakeARequestAndMalformedFusionResponsesFail() throws Exception {
+        assertThat(client.queryHybrid(new float[]{0.5f}, SparseVector.empty(), List.of(), 20, 20)).isEmpty();
+        verifyNoInteractions(http);
+
+        respond(response(200, "{\"result\":{}}"));
+        assertThatThrownBy(() -> client.queryHybrid(new float[]{0.5f}, SparseVector.empty(),
+                List.of(42L), 20, 20)).isInstanceOf(RagUnavailableException.class);
     }
 
     @Test

@@ -67,6 +67,13 @@ public class KnowledgeStateService {
         return profile;
     }
 
+    public KnowledgeView getKnowledge(Long userId, String runId) {
+        if (runId == null || runId.isBlank()) {
+            return getKnowledge(userId);
+        }
+        return toView(mapper.selectKnowledgeByRun(userId, runId.strip()));
+    }
+
     public void invalidate(Long userId) {
         CacheStripe stripe = stripeFor(userId);
         synchronized (stripe) {
@@ -81,6 +88,10 @@ public class KnowledgeStateService {
 
     private KnowledgeView load(Long userId) {
         List<KnowledgeRow> rows = mapper.selectKnowledge(userId);
+        return toView(rows);
+    }
+
+    private static KnowledgeView toView(List<KnowledgeRow> rows) {
         KnowledgeRow totals = rows.get(0);
         List<WeakPoint> weakPoints = rows.stream()
                 .filter(row -> row.pointName() != null)

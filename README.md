@@ -13,7 +13,7 @@
   把视频、讲义与笔记、课件、习题与测验、真题、作业对齐成一份<strong>每条结论都能点回原处</strong>的复习笔记。
   <br />
   <br />
-  <a href="http://62.234.29.22/"><strong>线上演示</strong></a>
+  <a href="https://sujistudy.kooooong.online/"><strong>线上演示（HTTPS）</strong></a>
   ·
   <a href="#getting-started">快速开始</a>
   ·
@@ -93,11 +93,11 @@
 ### 核心能力
 
 - **证据强对齐与按需预览**：每条考点结论强制绑定至少一条原始证据；点击证据标签按需加载讲义页图、视频精确时间点或真题原文。
-- **六步多智能体编排**：通过 `Planner → Harvester → Aligner → Writer → Critic → Examiner` 生成章节化考点卡片、考前速查表、易错辨析与双版模拟卷，支持人工修正并保留原结论。
-- **批量上传与断点续传**支持长音视频、PDF、PPTX、DOCX、Markdown、纯文本、图片和含 Markdown 的 ZIP 压缩包。上传前可核对自动推断的材料类型，刷新后可重选原文件，从缺失分片继续。含中文文件名的 ZIP 支持 UTF-8 与 GB18030，入库时自动提取 Markdown 与配图。
-- **视频处理**支持并发 ASR、动态去重抽帧与 OCR。刚上传的视频可在同一页面会话通过本地 `ObjectURL` 播放。刷新后走服务端预览，云端可由 Nginx 通过 `X-Accel-Redirect` 代理 MinIO 短效预签名流。
+- **六步多智能体编排与可观测性**：通过 `Planner → Harvester → Aligner → Writer → Critic → Examiner` 生成章节化考点卡片、考前速查表、易错辨析与双版模拟卷；支持异常分级与死信分流、保留历史轮次的步骤级断点续跑、429／超时主备模型降级与按角色路由、全链路 Token 与脱敏 Prompt 追踪，以及 Examiner 双任务并行。
+- **批量上传与双端零中转交付**：支持长音视频、PDF、PPTX、DOCX、Markdown、纯文本、图片和含 Markdown 的 ZIP 压缩包。支持 MinIO 短效预签名分片并发直传（未启用时自动平滑回退后端中转）与 SHA-256 文件指纹强校验防误续传（409 拦截），合并阶段以 MinIO `listParts` 真实分片与配额复检为准。刚上传的视频可在同一页面通过本地 `ObjectURL` 播放，刷新后云端由 Nginx 通过 `X-Accel-Redirect` 直连 MinIO 响应 206 Range。
+- **视频处理**支持并发 ASR（静音切分转写）、MAD + dHash 动态去重抽帧与视觉／Tesseract 双实现 OCR。
 - **本地版学在吉大选课与并发导入**：本地形态支持学在吉大账密直登与智慧吉大微信扫码登录，浏览学期／课程／录播（含双机位选择与官方 WebVTT 字幕按需跳过转写），采用 Range 并发流式拉取并边下边传 MinIO。
-- **Qdrant 混合向量检索与 AI 流式助手**：基于 `bge-m3` embedding 与 Qdrant 混合排序召回证据；侧边栏 AI 助手支持 MySQL 持久化多会话管理、SSE 逐字流式响应（Markdown ＋ KaTeX 渲染）、随时停止生成、考点跳转以及近 30 天薄弱点画像。
+- **Qdrant 双路混合检索与受控助手／MCP**：Qdrant 同时维护 `bge-m3` 1024 维稠密向量与类 BM25 稀疏向量（`modifier: idf`），通过 `/points/query` 并发双路召回、原生 RRF 融合与对数长度归一化重排，索引加按 `materialId` 细粒度锁并在故障时回退二元组词法检索。**AI 流式助手**支持浮窗、整页和左侧会话入口，超 12 轮自动异步摘要压缩、支持显式确认学习偏好与近 30 天薄弱点画像，工具按只读取证（`search_material_evidence`、`get_weak_points`）与受控写操作（`generate_mock_paper`、`grade_mock_attempt`）分层，并对外暴露复用鉴权的轻量只读 `/api/mcp` JSON-RPC 2.0 端点。
 - **材料库／复习笔记双视图**支持分组折叠、失败材料清理、视频总结悬浮预览、浅色／深色主题与本地历史恢复。`local` 形态支持校内导入，`cloud` 形态支持高校邮箱注册策略、可选验证码和管理后台。
 - **云端管理后台**支持全局模型、每日额度、用户额度覆盖、清零今日用量、账号状态、强制下线和操作审计。登录按账号与客户端地址限流，问答、材料预处理及模拟卷提交有频次限制，流式问答还有并发限制。
 
@@ -185,7 +185,7 @@ flowchart LR
 
 | 分层 | 核心选型 |
 |---|---|
-| 后端框架 | Java 17、Spring Boot 3.3.5、MyBatis-Plus 3.5.9、Flyway（28 个 SQL 迁移，V1 至 V28） |
+| 后端框架 | Java 17、Spring Boot 3.3.5、MyBatis-Plus 3.5.9、Flyway（32 个 SQL 迁移，V1 至 V32） |
 | 前端界面 | React 18.3、TypeScript 5.6、Vite 5.4、react-markdown、KaTeX、Lucide Icons |
 | 数据存储 | MySQL 8、Redis 7、MinIO（对象存储）、Qdrant v1.12.4（向量检索） |
 | 异步消息 | RabbitMQ 3.13（`preprocess`、`harness`、`ilearn` 任务流转与死信处理） |
@@ -230,12 +230,24 @@ bash scripts/init-env.sh
 | 缓存与队列 | `SUJISTUDY_REDIS_HOST`、`SUJISTUDY_REDIS_PORT`、`SUJISTUDY_REDIS_PASSWORD`、`SUJISTUDY_RABBITMQ_HOST`、`SUJISTUDY_RABBITMQ_PORT`、`SUJISTUDY_RABBITMQ_USERNAME`、`SUJISTUDY_RABBITMQ_PASSWORD` |
 | 对象存储 | `SUJISTUDY_MINIO_ENDPOINT`、`SUJISTUDY_MINIO_ACCESS_KEY`、`SUJISTUDY_MINIO_SECRET_KEY`、`SUJISTUDY_MINIO_BUCKET` |
 | 安全与账户 | `SUJISTUDY_JWT_SECRET`、`SUJISTUDY_SECRET_KEY`、`SUJISTUDY_ADMIN_TOKEN`、`SUJISTUDY_ROOT_PASSWORD` |
-| 模型与向量检索默认值 | `SUJISTUDY_MAGPIE_BASE_URL`、`SUJISTUDY_MAGPIE_API_KEY`、`SUJISTUDY_MAGPIE_CHAT_MODEL`、`SUJISTUDY_MAGPIE_VISION_MODEL`、`SUJISTUDY_EMBEDDING_MODEL`、`SUJISTUDY_RAG_ENABLED`、`SUJISTUDY_QDRANT_URL`、`SUJISTUDY_QDRANT_COLLECTION`、`SUJISTUDY_EMBEDDING_BATCH` |
-| 语音与关键帧 | `SUJISTUDY_ASR_BASE_URL`、`SUJISTUDY_ASR_API_KEY`、`SUJISTUDY_ASR_MODEL`、`SUJISTUDY_ASR_MODE`、`SUJISTUDY_FRAME_OCR`、`SUJISTUDY_FRAME_DEDUP`、`SUJISTUDY_FRAME_CONCURRENCY` |
+| 模型与向量检索默认值 | `SUJISTUDY_MAGPIE_BASE_URL`、`SUJISTUDY_MAGPIE_API_KEY`、`SUJISTUDY_MAGPIE_CHAT_MODEL`、`SUJISTUDY_MAGPIE_VISION_MODEL`、`SUJISTUDY_EMBEDDING_MODEL`、`SUJISTUDY_RAG_ENABLED`、`SUJISTUDY_QDRANT_URL`、`SUJISTUDY_QDRANT_COLLECTION`（默认 `sujistudy_chunks_hybrid`）、`SUJISTUDY_EMBEDDING_BATCH` |
+| 降级路由与预算 | `SUJISTUDY_LLM_FALLBACK_BASE_URL`、`SUJISTUDY_LLM_FALLBACK_API_KEY`、`SUJISTUDY_LLM_FALLBACK_MODEL`、`SUJISTUDY_LLM_ROLE_MODEL_PLANNER` 等六角色覆盖、`SUJISTUDY_HARNESS_TOKEN_SOFT_BUDGET`（默认 `200000`） |
+| 语音与关键帧 | `SUJISTUDY_ASR_BASE_URL`、`SUJISTUDY_ASR_API_KEY`、`SUJISTUDY_ASR_MODEL`、`SUJISTUDY_ASR_MODE`、`SUJISTUDY_FRAME_OCR`（默认 `vision`，可切 `tesseract`）、`SUJISTUDY_FRAME_DEDUP`、`SUJISTUDY_FRAME_CONCURRENCY` |
+| 上传直传与预览 | `SUJISTUDY_UPLOAD_PRESIGN_ENABLED`、`SUJISTUDY_MINIO_PUBLIC_ENDPOINT`、`SUJISTUDY_PREVIEW_TOKEN_TTL_SECONDS`、`SUJISTUDY_VIDEO_DELIVERY_MODE`、`SUJISTUDY_VIDEO_ACCEL_PREFIX`、`SUJISTUDY_VIDEO_PRESIGNED_TTL_SECONDS` |
 | 文档与音视频 | `SUJISTUDY_DOC_PARSER`（`pdfbox` 或 `mineru`）、`SUJISTUDY_TESSERACT_PATH`、`SUJISTUDY_TESSERACT_LANG`、`SUJISTUDY_TESSDATA_DIR`、`SUJISTUDY_FFMPEG_PATH`、`SUJISTUDY_FFPROBE_PATH` |
 | 部署与校内导入 | `SUJISTUDY_DEPLOY_MODE`（`local` 或 `cloud`）、`SUJISTUDY_REGISTRATION`、`SUJISTUDY_ALLOWED_EMAIL_DOMAINS`、`SUJISTUDY_ACCOUNT_MANAGEMENT`、`SUJISTUDY_VIDEO_IMPORT_HOSTS` |
-| 邮箱与视频预览 | `SUJISTUDY_SMTP_*`、`SUJISTUDY_PREVIEW_TOKEN_TTL_SECONDS`、`SUJISTUDY_VIDEO_DELIVERY_MODE`、`SUJISTUDY_VIDEO_ACCEL_PREFIX`、`SUJISTUDY_VIDEO_PRESIGNED_TTL_SECONDS` |
-| 外部调用（A2A） | `SUJISTUDY_A2A_PUBLIC_URL`、`SUJISTUDY_A2A_API_KEY`、`SUJISTUDY_A2A_TASK_TIMEOUT_SECONDS` |
+| 邮箱与 A2A | `SUJISTUDY_SMTP_*`、`SUJISTUDY_A2A_PUBLIC_URL`、`SUJISTUDY_A2A_API_KEY`、`SUJISTUDY_A2A_TASK_TIMEOUT_SECONDS` |
+
+### 多模态与四槽位模型选型说明
+
+系统将大模型能力拆分为四个独立槽位，均采用 OpenAI 兼容协议，按「用户个人配置 → 管理后台系统共享配置 → 环境变量缺省值」优先级解析：
+
+| 槽位 | 承担能力 | 代码内置与演示站当前使用模型 | 推荐替代与选型建议 |
+|---|---|---|---|
+| `CHAT`（文本对话） | 六步 Harness 编排、模拟卷出题批改、AI 助手与超 12 轮异步摘要 | 演示站：`xiaomi/mimo-v2.6-flash`；本地默认：`auto/deepseek-v4.1-flash`；预设含 `Qwen/Qwen2.5-72B-Instruct`、`deepseek-chat`、`glm-4-flash` | **性价比首选**：DeepSeek（`deepseek-chat`）或硅基流动 `Qwen/Qwen2.5-72B-Instruct`；**零成本体验**：智谱 `glm-4-flash`；建议额外配置 `SUJISTUDY_LLM_FALLBACK_*` 备用通道防 429 限流 |
+| `OCR`（多模态视觉） | 视频去重关键帧识别（`SUJISTUDY_FRAME_OCR=vision`）、图片材料理解及真题图片 OCR 回退 | 演示站：`ai/xing-vl2.0`；本地默认：`auto/glm-5.3`；预设含 `Qwen/Qwen2.5-VL-72B-Instruct`、`glm-4v-flash`、`qwen-vl-plus` | **中文板书／公式高精度**：硅基流动 `Qwen/Qwen2.5-VL-72B-Instruct` 或百炼 `qwen-vl-plus`；**免费体验**：智谱 `glm-4v-flash`；**纯离线零费用**：将 `SUJISTUDY_FRAME_OCR` 改为 `tesseract` 走本地 Tesseract 中英文包 |
+| `ASR`（多模态语音） | 录播视频与长音频静音切分并发转写、说话人字幕生成 | 演示站与本地：`siliconflow/XingChenAGI/XingChenASR-Diarize-V3.0`（`transcriptions` 模式）；预设含 `FunAudioLLM/SenseVoiceSmall`、`whisper-large-v3`、`whisper-large-v3-turbo` | **中文课程免费／低成本**：硅基流动 `FunAudioLLM/SenseVoiceSmall`；**说话人分离场景**：`XingChenASR-Diarize-V3.0`；**极速英文／中英混合**：Groq `whisper-large-v3-turbo` 或天翼云 `whisper-large-v3` |
+| `EMBEDDING`（向量嵌入） | Qdrant 双路混合检索的 1024 维稠密语义召回（配合后端确定性稀疏向量与 IDF 权重） | 演示站与预设：`BAAI/bge-m3`（1024 维，8192 token 长上下文，中英公式表现均衡） | **强烈推荐保持 `BAAI/bge-m3`**（与 Qdrant 集合 1024 维定义完全对齐）；若不配向量模型，系统自动降级回退二元组词法检索 |
 
 <a id="infrastructure"></a>
 
@@ -257,7 +269,7 @@ bash scripts/init-env.sh
 
 ### 启动后端与前端
 
-1. 启动 Spring Boot 后端。Flyway 自动执行缺少的迁移，当前最新版本为 V28。后端监听 `8080`。
+1. 启动 Spring Boot 后端。Flyway 自动执行缺少的迁移，当前最新版本为 V32。后端监听 `8080`。
 
    ```bash
    cd server
@@ -396,7 +408,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
    - **证据**：按考点归类的原始出处，点击即在侧边预览讲义原页图、真题题干或视频精确跳秒。
    - **速查表 & 易错辨析**：考前高频条目梳理与成对概念对比。
    - **模拟卷**：支持指定范围定制出题，留白版作答提交后自动批改得分、展示解析并更新薄弱考点。
-5. **AI 助手流式追问**：在复习笔记界面打开右侧「AI 助手」抽屉，实时查看近 30 天薄弱点画像；提问采用 SSE 逐字流式输出与实时公式渲染，生成过程中随时点击「停止生成」中止并保留提问草稿；所有完整对话自动持久化至 MySQL，支持新建对话、切换历史会话与二次确认删除。
+5. 从右下角浮窗、左侧「AI 助手」或 `/assistant` 进入**AI 助手**。可使用通用会话，也可从复习笔记进入绑定会话并查看考点引用。切换显示形态时会保留当前对话和流式进度，点击「停止生成」可中止并保留提问草稿。新建会话与完整对话保存在 MySQL，删除会话前需要确认。模拟卷出题与批改的结果卡片可直接打开对应记录。
 6. 在**模型设置**中配置 `CHAT`（文本对话）、`ASR`（语音转写）、`OCR`（视觉识别）和 `EMBEDDING`（向量检索）。各槽位独立填写模型地址、名称和 API Key，并可分别测试连通性。服务按用户配置、系统共享配置、环境变量缺省配置的顺序查找可用模型。本地版免每日额度，云端版支持默认额度与用户覆盖值。
 7. 在**云端管理后台**可修改注册与模型设置、调整用户额度、清零今日用量、启用或禁用账号、强制下线和查询操作审计。管理员重置自己的密码后，当前窗口自动更新凭证，此前签发的会话和预览凭证随即失效。
 
@@ -439,7 +451,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 │   └── src/
 │       ├── components/                     # 初始化向导、管理后台、材料库、复习笔记与预览
 │       ├── lib/                            # 材料类型推断、视频会话缓存、公式与存储工具
-│       ├── AssistantPanel.tsx              # AI 助手流式对话与会话管理抽屉
+│       ├── AssistantPanel.tsx              # AI 助手浮窗、整页对话与工具卡片
 │       ├── MaterialUpload.tsx              # 批量拖拽、分片上传与中断恢复
 │       └── api.ts                          # HTTP 与 SSE 流式客户端封装
 ├── server/                                 # Spring Boot 3.3.5 后端服务
@@ -447,7 +459,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 │   │   ├── a2a/                            # A2A 任务事件流与服务端契约
 │   │   ├── archive/                        # ZIP 条目、Markdown 与配图清理
 │   │   ├── asr/                            # 并发语音转写与字幕处理
-│   │   ├── assistant/                      # AI 助手流式解析、引用校验与会话持久化
+│   │   ├── assistant/                      # AI 助手流式问答、引用校验、会话持久化与受控工具
 │   │   ├── auth/                           # 初始化、登录注册、令牌校验、限流与管理后台
 │   │   ├── config/                         # 模型 Bean、队列、线程与基础设施配置
 │   │   ├── controller/                     # REST 与 SSE 控制器
@@ -467,7 +479,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 │   │   ├── storage/                        # MinIO 对象存储封装
 │   │   ├── supplement/                     # 材料不足时的考点 AI 补充
 │   │   └── videoimport/                    # 校内视频直链并发下载与导入
-│   └── src/main/resources/db/migration/    # Flyway SQL 迁移脚本（V1 至 V28）
+│   └── src/main/resources/db/migration/    # Flyway SQL 迁移脚本（V1 至 V32）
 ├── infra/                                  # Redis、RabbitMQ、MinIO、Qdrant Compose 配置
 ├── scripts/                                # 密钥初始化、验证、备份、巡检与 MinerU 启停
 └── tools/mineru/                           # MinerU 侧车运行工作目录
@@ -482,9 +494,11 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 - **分片上传**通过 `POST /api/uploads/init` 创建会话，经 `PUT /api/uploads/{uploadId}/parts/{partNo}` 写入分片后调用 `POST /api/uploads/{uploadId}/complete` 合并。`GET /api/uploads/{uploadId}` 提供已传分片号，`GET /api/uploads/active` 返回当前用户待续传的会话与进度。
 - **材料列表**由 `GET /api/materials` 返回。`DELETE /api/materials/{id}` 校验归属后级联清理关联数据并异步回收 MinIO 与 Qdrant 点位。`GET /api/materials/{id}/content` 支持视频 `Range` 分段读取，并为 Markdown 返回 `text/markdown`。
 - **学在吉大导入（仅 `local` 生效）**：涵盖 `/api/ilearn/login`、`/api/ilearn/qr-login/start`、`/api/ilearn/qr-login/{uuid}`、课程录播查询与 `/api/ilearn/import`（返回 `202` 与 `jobId` 轮询实时进度）。
-- **AI 助手与流式输出**：
-  - `POST /api/harness/runs/{runId}/assistant/chat/stream` 返回 `text/event-stream`（响应头附带 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`），按序推送 `delta`、`done` 或 `error` 事件；保留同步 `POST /chat` 接口。
-  - `GET /sessions`、`GET /sessions/{sessionId}`、`DELETE /sessions/{sessionId}` 管理当前用户在指定复习笔记下的持久会话。
+- **AI 助手与流式输出**
+  - `/api/harness/runs/{runId}/assistant` 下的 `POST /chat`、`POST /chat/stream`、`GET /sessions` 及 `GET` 和 `DELETE /sessions/{sessionId}` 按指定复习笔记校验归属。对话引用仍须通过当前笔记的证据校验。
+  - `GET /api/assistant/sessions` 列出当前用户的近期会话，可用 `?runId=` 筛选。`POST /api/assistant/sessions` 新建会话，可选传入 `runId` 绑定笔记。`GET` 和 `DELETE /api/assistant/sessions/{sessionId}` 读取或删除指定会话。
+  - `POST /api/assistant/chat/stream` 接受 `message` 及可选的 `sessionId`、`runId`。流式接口返回 `text/event-stream`，响应头含 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。文本和终止事件为 `delta`、`done`、`error`。出题和批改通过 `tool_call`、`tool_result` 推送进度与结果，工具卡片随会话保存。
+  - 工具结果可用 `GET /api/harness/runs/{runId}/papers/{paperId}` 或 `GET /api/harness/runs/{runId}/attempts/{attemptId}` 按编号读取。
 - **数据模型**：`MaterialType` 包含 `VIDEO`、`LECTURE_PDF`、`SLIDE`、`QUIZ`、`ASSIGNMENT`、`PAST_EXAM`；每条证据定位信息记录在 `pack_evidence.locator_json`（视频毫秒时间戳、讲义页码、真题题号）。
 
 <a id="extensions"></a>
@@ -505,11 +519,11 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 
 ## 部署概览
 
-[打开速吉学习线上演示](http://62.234.29.22/)。当前公网入口使用 HTTP，适合浏览首页。请勿通过此入口提交真实密码、模型密钥或私有学习资料。
+[打开速吉学习线上演示（HTTPS）](https://sujistudy.kooooong.online/)。
 
 线上环境采用轻量云单机架构：
 
-- Spring Boot jar 由 `systemd` 托管。Nginx 托管前端、反向代理 `/api`、关闭 SSE 响应缓冲，并在启用 `SUJISTUDY_VIDEO_DELIVERY_MODE=accel` 时通过 `/_minio_internal/` 转发经鉴权的预签名视频请求。参考 [infra/nginx/sujistudy.conf.example](infra/nginx/sujistudy.conf.example)。
+- 后端以 `sujistudy-backend` Docker 容器运行（监听 `127.0.0.1:8080`，内存上限 900m）；Nginx 托管前端静态文件（`/www/wwwroot/sujistudy`）、反向代理 `/api`、关闭 SSE 响应缓冲，并在启用 `SUJISTUDY_VIDEO_DELIVERY_MODE=accel` 时通过 `/_minio_internal/` 转发经鉴权的预签名视频请求。开启前端直传时另参考 [infra/nginx-minio-presign.conf.example](infra/nginx-minio-presign.conf.example) 配置公网 `Host` 透传与 CORS。
 - **中间件隔离**：MySQL、Redis 7、RabbitMQ 3.13、MinIO 与 Qdrant 均以 Docker 容器运行并只绑定本机回环地址 `127.0.0.1`。
 - **模型代理**：Magpie 以 CLI 服务模式监听 `127.0.0.1:3425`，敏感配置均通过环境变量文件注入运行进程。
 - 可定时执行 `scripts/backup.sh` 与 `scripts/check-health.sh` 进行**备份与巡检**。`SUJISTUDY_BACKUP_DIR` 和 `SUJISTUDY_BACKUP_RETENTION_DAYS` 控制备份目录与保留期，MinIO 与 Qdrant 的归档提供数据目录摘要。
@@ -531,6 +545,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 - [x] 备份与巡检脚本、视频内网加速与同会话本地预览、令牌撤销、管理审计与防刷（M35.1–M35.3）
 - [x] 腾讯云同步部署与生产端到端验收（M36）
 - [x] 管理员自改密会话续接、上传刷新续传与中文 ZIP、Markdown 自动解析（M36.1）
+- [x] 助手三态与出题改卷 Tool Calling、Harness 断点续跑与主备降级及 Trace、Qdrant 原生双路混合检索与 36 题四路消融离线评测门禁、上下文异步压缩与受控学习画像、轻量只读 MCP Server、MinIO 预签名分片直传与 SHA-256 续传校验（M48–M53）
 - [ ] 通用 ZIP 内容识别与解析（待评估）
 - [ ] AI 材料类型建议与人工确认（待评估）
 - [ ] 课程论坛与资料分享（后续演进）

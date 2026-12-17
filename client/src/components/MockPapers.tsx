@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Circle, CircleCheck, CircleX, ClipboardPlus, PenLine, Send } from 'lucide-react';
-import { ApiError, getDiagnosis, getPaperGeneration, getPapers, startPaperGeneration, submitAttempt } from '../api';
+import { ApiError, getAttemptDiagnosis, getDiagnosis, getPaperGeneration, getPaperPair, getPapers, startPaperGeneration, submitAttempt } from '../api';
 import type { Diagnosis, DiagnosisQuestion, MockQuestion, PaperJobView, PaperPair } from '../api';
+import type { PaperTarget } from '../lib/assistantLinks';
 import { errorMessage, evTypeLabel, formatOptions, requestFailure } from '../lib/formatters';
 import RichText from './RichText';
 import { useToast } from './Toast';
@@ -56,11 +57,13 @@ function gradeFor(paperId: number, diagnosis: Diagnosis): GradedPaper {
   return { paperId, questions: new Map(diagnosis.questions.map((question) => [question.questionNo, question])) };
 }
 
-function MockDiagnosis({ diagnosis }: { diagnosis: Diagnosis }) {
+function MockDiagnosis({ diagnosis, historical = false, showQuestions = false }: {
+  diagnosis: Diagnosis; historical?: boolean; showQuestions?: boolean;
+}) {
   const headingId = useId();
 
   return <section className="mock-diagnosis" aria-labelledby={headingId}>
-    <h3 id={headingId}>最近一次提交</h3>
+    <h3 id={headingId}>{historical ? '批改结果' : '最近一次提交'}</h3>
     <p role="status">答对 {diagnosis.correct} ／ {diagnosis.total} 题，正确率 {Math.round(diagnosis.accuracy * 100)}%</p>
     {diagnosis.points.length > 0 && <ul className="mock-diagnosis-points">
       {diagnosis.points.map((point, index) => <li className="mock-diagnosis-point" key={point.pointName ?? index}>
@@ -71,6 +74,12 @@ function MockDiagnosis({ diagnosis }: { diagnosis: Diagnosis }) {
           {point.weak && <span className="badge badge-failed">薄弱</span>}
           {point.frequent && <span className="badge">高频</span>}
         </div>
+      </li>)}
+    </ul>}
+    {showQuestions && <ul className="mock-diagnosis-points" aria-label="判分明细">
+      {diagnosis.questions.map(({ questionNo, reasoning, correct }) => <li className="mock-diagnosis-point" key={questionNo}>
+        <strong>第 {questionNo} 题 · {correct ? '答对' : '答错'}</strong>
+        {reasoning && <p>{reasoning}</p>}
       </li>)}
     </ul>}
   </section>;
@@ -85,12 +94,13 @@ function ReferenceAnswer({ answer, steps, answerLabel = '答案' }: Pick<MockQue
   </>;
 }
 
-function MockQuestionCard({ id, question, blank, answer, submitting, result, reference, onAnswer }: {
+function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, result, reference, onAnswer }: {
   id: string;
   question: MockQuestion;
   blank: boolean;
   answer: string;
   submitting: boolean;
+  reviewed: boolean;
   result?: DiagnosisQuestion;
   reference?: MockQuestion;
   onAnswer: (answer: string) => void;
@@ -112,17 +122,17 @@ function MockQuestionCard({ id, question, blank, answer, submitting, result, ref
     <h3>{questionLabel} <span className="badge">{question.questionType}</span></h3>
     <RichText text={question.stem} className="mock-stem" />
     {fallback && <RichText text={fallback} />}
-    {!blank && <>
+    {(!blank || reviewed) && <>
       {options.length > 0 && <ul className="mock-options" aria-label="选项">
         {options.map(({ label, text }, index) => <li key={`${label}-${index}`}>
           <span className="mock-option-label">{label}．</span>
           <RichText text={text} className="mock-option-content" />
         </li>)}
       </ul>}
-      <ReferenceAnswer answer={question.answer} steps={question.steps} />
+      {!blank && <ReferenceAnswer answer={question.answer} steps={question.steps} />}
     </>}
     {source && <p className="mock-source muted">出处：{source}</p>}
-    {blank && (options.length > 0
+    {blank && !reviewed && (options.length > 0
       ? <div className="mock-answer-options" role="radiogroup" aria-label={answerLabel}>
           {options.map(({ label, text }, index) => {
             const optionId = `${id}-option-${index}`;
@@ -164,19 +174,20 @@ function PaperProgress({ progress }: { progress: PaperJobView }) {
   </div>;
 }
 
-export default function MockPapers({ id, runId, active, onOpenSettings, onGenerationSettled }: {
+export default function MockPapers({ id, runId, active, target, onOpenSettings, onGenerationSettled }: {
   id?: string;
   runId: string;
   active: boolean;
+  target?: PaperTarget | null;
   onOpenSettings: () => void;
   onGenerationSettled: () => void;
 }) {
   const [description, setDescription] = useState('');
   const [papers, setPapers] = useState<PaperPair | null>(null);
-  const [variant, setVariant] = useState<keyof PaperPair>('answer');
+  const [variant, setVariant] = useState<keyof PaperPair>(target?.attemptId ? 'blank' : 'answer');
   const [loading, setLoading] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(!!target?.jobId && !target.paperId);
+  const [jobId, setJobId] = useState<string | null>(target?.paperId ? null : target?.jobId ?? null);
   const [progress, setProgress] = useState<PaperJobView | null>(null);
   const [loadError, setLoadError] = useState('');
   const [generateError, setGenerateError] = useState<ReturnType<typeof requestFailure> | null>(null);
@@ -192,9 +203,14 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
   const draftChanged = useRef(false);
   const viewId = useId();
   const toast = useToast();
+  const selectedPaperId = target?.paperId;
+  const selectedAttemptId = target?.attemptId;
   const paper = papers?.[variant];
   const blank = variant === 'blank';
-  const questionResults = blank && gradedPaper && gradedPaper.paperId === paper?.id ? gradedPaper.questions : null;
+  const historicalGrade = selectedAttemptId && selectedPaperId && diagnosis
+    ? gradeFor(selectedPaperId, diagnosis) : null;
+  const grade = historicalGrade ?? gradedPaper;
+  const questionResults = blank && grade && grade.paperId === paper?.id ? grade.questions : null;
   const references = new Map(papers?.answer.questions.map((question) => [question.questionNo, question]));
   const questions = paper?.questions ?? [];
   const total = questions.length;
@@ -204,14 +220,15 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
     : questions;
 
   useEffect(() => {
-    if (!active || papers || generating) return;
+    if (!active || papers || generating || (target && !selectedPaperId)) return;
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
 
     async function loadPaperPair() {
       try {
-        const result = await getPapers(runId, controller.signal);
+        const result = selectedPaperId ? await getPaperPair(runId, selectedPaperId, controller.signal)
+          : await getPapers(runId, controller.signal);
         if (!controller.signal.aborted) setPapers(result);
       } catch (cause) {
         if (!controller.signal.aborted) setLoadError(errorMessage(cause));
@@ -222,21 +239,23 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
 
     void loadPaperPair();
     return () => controller.abort();
-  }, [active, generating, papers, runId]);
+  }, [active, generating, papers, runId, selectedPaperId, target]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || (target && !selectedAttemptId)) return;
     const controller = new AbortController();
     diagnosisRequest.current = controller;
     setDiagnosisError('');
-    void getDiagnosis(runId, controller.signal).then((result) => {
+    const request = selectedAttemptId ? getAttemptDiagnosis(runId, selectedAttemptId, controller.signal)
+      : getDiagnosis(runId, controller.signal);
+    void request.then((result) => {
       if (!controller.signal.aborted) setDiagnosis(result);
     }).catch((cause: unknown) => {
-      if (controller.signal.aborted || (cause instanceof ApiError && cause.status === 404)) return;
+      if (controller.signal.aborted || (!selectedAttemptId && cause instanceof ApiError && cause.status === 404)) return;
       setDiagnosisError(errorMessage(cause));
     });
     return () => controller.abort();
-  }, [active, runId]);
+  }, [active, runId, selectedAttemptId, target]);
 
   useLayoutEffect(() => {
     const blankPaper = papers?.blank;
@@ -280,7 +299,7 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
           throw new ApiError(result.error ?? '生成失败', 500);
         }
 
-        storeAttemptReceipt(runId, null);
+        if (currentJobId !== target?.jobId) storeAttemptReceipt(runId, null);
         draftChanged.current = false;
         setPapers(result.papers);
         setVariant('answer');
@@ -308,7 +327,7 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active, jobId, onGenerationSettled, runId, toast]);
+  }, [active, jobId, onGenerationSettled, runId, target?.jobId, toast]);
 
   async function generate() {
     if (!active || loading || generating || submitting) return;
@@ -372,8 +391,8 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
     setJumpQuestionId(questionId(questionNo));
   }
 
-  return <div className="mock-panel" id={id} hidden={!active}>
-    <form className="mock-form" onSubmit={(event) => {
+  return <div className="mock-panel" id={id} tabIndex={target ? -1 : undefined} hidden={!active}>
+    {!selectedAttemptId && <form className="mock-form" onSubmit={(event) => {
       event.preventDefault();
       void generate();
     }}>
@@ -388,13 +407,14 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
         </button>
         {!generating && !description.trim() && <span className="muted">将按默认模板出题</span>}
       </div>
-    </form>
+    </form>}
     {loading && <Skeleton label="正在加载模拟卷…" />}
     {generating && progress && <PaperProgress progress={progress} />}
     {generateError && <RequestNotice failure={generateError} onOpenSettings={onOpenSettings} />}
     {loadError === '尚未生成模拟卷' ? <p className="muted">还没有模拟卷。</p>
       : loadError && <p className="error" role="alert">{loadError}</p>}
     {diagnosisError && <p className="error" role="alert">{diagnosisError}</p>}
+    {selectedAttemptId && diagnosis && <MockDiagnosis diagnosis={diagnosis} historical showQuestions={!paper} />}
     {paper && <>
       <div className="mock-heading" role="group" aria-label="模拟卷版本">
         <button type="button" aria-pressed={!blank} onClick={() => setVariant('answer')}>
@@ -405,7 +425,7 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
         </button>
       </div>
       {paper.description && <p className="muted preserve">{paper.description}</p>}
-      {blank && <div className="mock-progress">
+      {blank && !selectedAttemptId && <div className="mock-progress">
         <div className="mock-progress-heading">
           <strong>作答进度</strong>
           <span aria-live="polite">已答 {completed} ／ 共 {total} 题</span>
@@ -431,10 +451,11 @@ export default function MockPapers({ id, runId, active, onOpenSettings, onGenera
       <div className="point-group">
         {visibleQuestions.map((question) => <MockQuestionCard key={`${paper.id}-${question.questionNo}`}
           id={questionId(question.questionNo)} question={question} blank={blank} submitting={submitting}
+          reviewed={!!selectedAttemptId}
           answer={answers[question.questionNo] ?? ''} onAnswer={(answer) => updateAnswer(question.questionNo, answer)}
           result={questionResults?.get(question.questionNo)} reference={references.get(question.questionNo)} />)}
       </div>
-      {blank && <>
+      {blank && !selectedAttemptId && <>
         <button type="button" className="primary" disabled={generating || submitting} onClick={() => void submit()}>
           <Send aria-hidden="true" size={16} />提交作答
         </button>

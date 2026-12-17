@@ -32,10 +32,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.InputStream;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 
@@ -51,6 +53,8 @@ public class UploadService {
     private static final int DEFAULT_MAX_ACTIVE_SESSIONS = 5;
     private static final long DEFAULT_MAX_USER_STORAGE_BYTES = 5_368_709_120L;
     private static final long DEFAULT_EXPIRE_HOURS = 24L;
+    private static final int PRESIGN_EXPIRY_SECONDS = 300;
+    private static final int MAX_FILE_HASH_LENGTH = 128;
     private static final Logger LOGGER = LoggerFactory.getLogger(UploadService.class);
     private static final String SHARED_LOCK = "LOCK IN SHARE MODE";
     private static final String EXCLUSIVE_LOCK = "FOR UPDATE";
@@ -126,11 +130,23 @@ public class UploadService {
 
     @Transactional
     public UploadSession createSession(Long materialId, int totalParts, Long userId) {
+        return createSession(materialId, totalParts, userId, null, null);
+    }
+
+    @Transactional
+    public UploadSession createSession(Long materialId, int totalParts, Long userId, String fileHash, Long fileSize) {
         if (totalParts <= 0) {
             throw new IllegalArgumentException("总分片数必须大于 0");
         }
         if (maxParts > 0 && totalParts > maxParts) {
             throw new IllegalArgumentException("单次上传分片数不能超过 " + maxParts);
+        }
+        String normalizedHash = normalizeFileHash(fileHash);
+        if (normalizedHash != null && normalizedHash.length() > MAX_FILE_HASH_LENGTH) {
+            throw new IllegalArgumentException("文件指纹长度不能超过 " + MAX_FILE_HASH_LENGTH);
+        }
+        if (fileSize != null && fileSize < 0) {
+            throw new IllegalArgumentException("文件大小不能为负数");
         }
         materialService.requireOwned(materialId, userId);
         if (userMapper != null && userId != null) {
@@ -145,9 +161,90 @@ public class UploadService {
         session.setTotalParts(totalParts);
         session.setDoneParts(0);
         session.setStatus(INIT);
+        session.setFileHash(normalizedHash);
+        session.setFileSize(fileSize);
         session.setCreatedAt(LocalDateTime.now());
         uploadSessionMapper.insert(session);
         return session;
+    }
+
+    @Transactional(readOnly = true)
+    public UploadSession verifyResume(String uploadId, String fileHash, Long fileSize, Long userId) {
+        UploadSession session = requireSession(uploadId, userId, null);
+        String expectedHash = session.getFileHash();
+        if (expectedHash != null && !expectedHash.equalsIgnoreCase(normalizeFileHash(fileHash))) {
+            throw new UploadFingerprintConflictException("文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。");
+        }
+        Long expectedSize = session.getFileSize();
+        if (expectedSize != null && !expectedSize.equals(fileSize)) {
+            throw new UploadFingerprintConflictException("文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。");
+        }
+        return session;
+    }
+
+    @Transactional(readOnly = true)
+    public PresignedPart presignPart(String uploadId, int partNo, String fileHash, Long fileSize,
+                                     Long partSize, Long userId) {
+        UploadSession session = verifyResume(uploadId, fileHash, fileSize, userId);
+        if (DONE.equals(session.getStatus())) {
+            throw new IllegalArgumentException("上传会话已完成");
+        }
+        if (EXPIRED.equals(session.getStatus())) {
+            throw new IllegalArgumentException("上传会话已过期，请重新初始化上传");
+        }
+        if (partNo < 1 || partNo > session.getTotalParts()) {
+            throw new IllegalArgumentException("分片号必须在 1 到 " + session.getTotalParts() + " 之间");
+        }
+        if (userId != null && maxUserStorageBytes > 0) {
+            long incomingBytes = partSize == null ? 0L : Math.max(0L, partSize);
+            enforceStorageQuota(userId, session.getMaterialId(), session.getUploadId(), incomingBytes, false);
+        }
+        Optional<String> url = storageProvider.presignPartUrl(session.getUploadId(), partNo,
+                Duration.ofSeconds(PRESIGN_EXPIRY_SECONDS));
+        if (url.isEmpty()) {
+            throw new UploadPresignUnsupportedException("未开启 MinIO 预签名直传");
+        }
+        return new PresignedPart(url.get(), PRESIGN_EXPIRY_SECONDS, partNo);
+    }
+
+    @Transactional(readOnly = true)
+    public PresignedParts presignParts(String uploadId, List<Integer> partNos, String fileHash, Long fileSize,
+                                       Long partSize, Long userId) {
+        if (partNos == null || partNos.isEmpty()) {
+            throw new IllegalArgumentException("请指定需要签发预签名地址的分片号");
+        }
+        UploadSession session = verifyResume(uploadId, fileHash, fileSize, userId);
+        if (DONE.equals(session.getStatus())) {
+            throw new IllegalArgumentException("上传会话已完成");
+        }
+        if (EXPIRED.equals(session.getStatus())) {
+            throw new IllegalArgumentException("上传会话已过期，请重新初始化上传");
+        }
+        if (userId != null && maxUserStorageBytes > 0) {
+            long incomingBytes = partSize == null ? 0L : Math.max(0L, partSize);
+            enforceStorageQuota(userId, session.getMaterialId(), session.getUploadId(), incomingBytes, false);
+        }
+        List<Integer> sortedParts = partNos.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (sortedParts.isEmpty()) {
+            throw new IllegalArgumentException("请指定需要签发预签名地址的分片号");
+        }
+        List<PresignedPart> parts = new java.util.ArrayList<>();
+        for (Integer partNo : sortedParts) {
+            if (partNo < 1 || partNo > session.getTotalParts()) {
+                throw new IllegalArgumentException("分片号必须在 1 到 " + session.getTotalParts() + " 之间");
+            }
+            Optional<String> url = storageProvider.presignPartUrl(session.getUploadId(), partNo,
+                    Duration.ofSeconds(PRESIGN_EXPIRY_SECONDS));
+            if (url.isEmpty()) {
+                throw new UploadPresignUnsupportedException("未开启 MinIO 预签名直传");
+            }
+            parts.add(new PresignedPart(url.get(), PRESIGN_EXPIRY_SECONDS, partNo));
+        }
+        return new PresignedParts(PRESIGN_EXPIRY_SECONDS, List.copyOf(parts));
     }
 
     @Transactional
@@ -436,14 +533,25 @@ public class UploadService {
     }
 
     private UploadSession requireSession(String uploadId, Long userId, String lockClause) {
-        UploadSession session = uploadSessionMapper.selectOne(Wrappers.<UploadSession>lambdaQuery()
-                .eq(UploadSession::getUploadId, uploadId)
-                .last(lockClause));
+        var query = Wrappers.<UploadSession>lambdaQuery()
+                .eq(UploadSession::getUploadId, uploadId);
+        if (lockClause != null) {
+            query.last(lockClause);
+        }
+        UploadSession session = uploadSessionMapper.selectOne(query);
         if (session == null) {
             throw new IllegalArgumentException("上传会话不存在");
         }
         materialService.requireOwned(session.getMaterialId(), userId);
         return session;
+    }
+
+    private static String normalizeFileHash(String fileHash) {
+        if (fileHash == null) {
+            return null;
+        }
+        String trimmed = fileHash.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private void requireAllParts(List<Integer> parts, int totalParts) {
@@ -479,5 +587,11 @@ public class UploadService {
 
     public record ActiveUpload(String uploadId, Long materialId, String materialTitle, MaterialType materialType,
                                int totalParts, int doneParts, List<Integer> uploadedParts, LocalDateTime createdAt) {
+    }
+
+    public record PresignedPart(String url, int expiresInSeconds, int partNo) {
+    }
+
+    public record PresignedParts(int expiresInSeconds, List<PresignedPart> parts) {
     }
 }

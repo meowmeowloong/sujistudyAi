@@ -8,6 +8,7 @@ import com.sujistudy.entity.HarnessRun;
 import com.sujistudy.entity.MockPaper;
 import com.sujistudy.entity.Pack;
 import com.sujistudy.entity.PackPoint;
+import com.sujistudy.entity.PaperGenerationJob;
 import com.sujistudy.llm.ChatModelFactory;
 import com.sujistudy.llm.LlmSupport;
 import com.sujistudy.mapper.HarnessRunMapper;
@@ -16,6 +17,7 @@ import com.sujistudy.mapper.MockQuestionMapper;
 import com.sujistudy.mapper.PackEvidenceMapper;
 import com.sujistudy.mapper.PackMapper;
 import com.sujistudy.mapper.PackPointMapper;
+import com.sujistudy.mapper.PaperGenerationJobMapper;
 import com.sujistudy.mapper.QuestionMapper;
 import com.sujistudy.redis.RedisLock;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
@@ -26,15 +28,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -242,6 +251,139 @@ class PaperGenerationJobServiceTest {
         awaitWorker();
     }
 
+    @Test
+    void rejectsExcessJobsWithoutRetainingTheirStateWhenTheBoundedQueueIsFull() throws Exception {
+        Map<String, PaperGenerationJob> rows = new ConcurrentHashMap<>();
+        PaperGenerationJobMapper mapper = inMemoryMapper(rows);
+        var started = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(2);
+        when(papers.generate(eq(RUN_ID), isNull(), any(PaperService.ProgressSink.class))).thenAnswer(call -> {
+            started.countDown();
+            try {
+                assertThat(release.await(10, SECONDS)).isTrue();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            } finally {
+                finished.countDown();
+            }
+            return PAPERS;
+        });
+        var bounded = new PaperGenerationJobService(papers, models, lock, mapper);
+        List<String> acceptedIds = new ArrayList<>();
+        try {
+            acceptedIds.add(bounded.start(RUN_ID, USER_ID, false, null).jobId());
+            acceptedIds.add(bounded.start(RUN_ID, USER_ID, false, null).jobId());
+            assertThat(started.await(5, SECONDS)).isTrue();
+            for (int index = 0; index < 16; index++) {
+                acceptedIds.add(bounded.start(RUN_ID, USER_ID, false, null).jobId());
+            }
+
+            assertThatThrownBy(() -> bounded.start(RUN_ID, USER_ID, false, null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("较多")
+                    .hasCauseInstanceOf(RejectedExecutionException.class);
+
+            var inserts = ArgumentCaptor.forClass(PaperGenerationJob.class);
+            verify(mapper, times(19)).insert(inserts.capture());
+            String rejectedId = inserts.getAllValues().get(18).getJobId();
+            verify(mapper).deleteById(rejectedId);
+            assertThat(rows.keySet()).containsExactlyInAnyOrderElementsOf(acceptedIds);
+            assertThatThrownBy(() -> bounded.get(RUN_ID, USER_ID, rejectedId))
+                    .isInstanceOf(MaterialNotFoundException.class);
+            assertThat(bounded.get(RUN_ID, USER_ID, acceptedIds.get(17)).status())
+                    .isEqualTo(PaperGenerationJobService.Status.RUNNING);
+        } finally {
+            bounded.shutdown();
+            release.countDown();
+        }
+        assertThat(finished.await(5, SECONDS)).isTrue();
+    }
+
+    @Test
+    void persistsCompletedJobAndRestoresItFromDatabaseAfterMemoryMiss() throws Exception {
+        Map<String, PaperGenerationJob> rows = new ConcurrentHashMap<>();
+        PaperGenerationJobMapper mapper = inMemoryMapper(rows);
+        when(papers.generate(eq(RUN_ID), isNull(), any(PaperService.ProgressSink.class))).thenAnswer(call -> {
+            PaperService.ProgressSink sink = call.getArgument(2);
+            sink.update(PaperService.Stage.SELECTING, 20);
+            sink.update(PaperService.Stage.GENERATING, 25);
+            advance(1_000);
+            return PAPERS;
+        });
+        var service = new PaperGenerationJobService(papers, models, lock, mapper, clock, worker);
+
+        var start = service.start(RUN_ID, USER_ID, false, null);
+        awaitWorker();
+
+        assertThat(rows).hasSize(1);
+        var stored = rows.get(start.jobId());
+        assertThat(stored.getStatus()).isEqualTo("DONE");
+        assertThat(stored.getStage()).isEqualTo("DONE");
+        assertThat(stored.getPercent()).isEqualTo(100);
+        assertThat(stored.getEstimatedMs()).isEqualTo(75_000);
+        assertThat(stored.getFinishedAt()).isNotNull();
+        assertThat(stored.getResultJson()).contains("ANSWER", "BLANK");
+        verify(mapper, atLeast(3)).updateById(any(PaperGenerationJob.class));
+
+        var restored = new PaperGenerationJobService(papers, models, lock, mapper, clock, worker);
+        var view = restored.get(RUN_ID, USER_ID, start.jobId());
+
+        assertThat(view.status()).isEqualTo(PaperGenerationJobService.Status.DONE);
+        assertThat(view.stage()).isEqualTo(PaperService.Stage.DONE);
+        assertThat(view.percent()).isEqualTo(100);
+        assertThat(view.estimatedMs()).isEqualTo(75_000);
+        assertThat(view.elapsedMs()).isEqualTo(1_000);
+        assertThat(view.error()).isNull();
+        assertThat(view.papers()).isEqualTo(PAPERS);
+        assertThatThrownBy(() -> restored.get("another-run", USER_ID, start.jobId()))
+                .isInstanceOf(MaterialNotFoundException.class);
+        assertThatThrownBy(() -> restored.get(RUN_ID, 8L, start.jobId()))
+                .isInstanceOf(MaterialNotFoundException.class);
+    }
+
+    @Test
+    void restoresAnOrphanRunningJobAsFailedFromDatabase() {
+        Map<String, PaperGenerationJob> rows = new ConcurrentHashMap<>();
+        PaperGenerationJobMapper mapper = inMemoryMapper(rows);
+        var orphan = new PaperGenerationJob();
+        orphan.setJobId("orphan-1");
+        orphan.setRunId(RUN_ID);
+        orphan.setUserId(USER_ID);
+        orphan.setStatus("RUNNING");
+        orphan.setStage("GENERATING");
+        orphan.setPercent(25);
+        orphan.setEstimatedMs(50_000L);
+        orphan.setCreatedAt(LocalDateTime.ofInstant(now.get(), ZoneId.systemDefault()));
+        orphan.setUpdatedAt(LocalDateTime.ofInstant(now.get(), ZoneId.systemDefault()));
+        rows.put("orphan-1", orphan);
+        advance(15_000);
+        var recoveredAt = LocalDateTime.ofInstant(now.get(), ZoneId.systemDefault());
+        var restored = new PaperGenerationJobService(papers, models, lock, mapper, clock, worker);
+
+        assertThatThrownBy(() -> restored.get(RUN_ID, 8L, "orphan-1")).isInstanceOf(MaterialNotFoundException.class);
+        assertThat(rows.get("orphan-1").getStatus()).isEqualTo("RUNNING");
+        verify(mapper, never()).updateById(any(PaperGenerationJob.class));
+
+        var view = restored.get(RUN_ID, USER_ID, "orphan-1");
+
+        assertThat(view.status()).isEqualTo(PaperGenerationJobService.Status.FAILED);
+        assertThat(view.stage()).isEqualTo(PaperService.Stage.GENERATING);
+        assertThat(view.percent()).isEqualTo(25);
+        assertThat(view.error()).contains("中断");
+        assertThat(view.papers()).isNull();
+        assertThat(view.elapsedMs()).isEqualTo(15_000);
+        assertThat(view.estimatedMs()).isEqualTo(50_000);
+        assertThat(rows.get("orphan-1").getStatus()).isEqualTo("FAILED");
+        assertThat(rows.get("orphan-1").getErrorMessage()).contains("中断");
+        assertThat(rows.get("orphan-1").getFinishedAt()).isEqualTo(recoveredAt);
+        assertThat(rows.get("orphan-1").getUpdatedAt()).isEqualTo(recoveredAt);
+        advance(1_000);
+        assertThat(restored.get(RUN_ID, USER_ID, "orphan-1")).isEqualTo(view);
+        verify(mapper).updateById(any(PaperGenerationJob.class));
+        verifyNoInteractions(papers, models, lock);
+    }
+
     private void awaitStage(String jobId, PaperService.Stage stage) throws Exception {
         long deadline = System.nanoTime() + SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
@@ -293,6 +435,83 @@ class PaperGenerationJobServiceTest {
         });
         return new PaperService(packMapper, pointMapper, mock(PackEvidenceMapper.class), runMapper,
                 mock(QuestionMapper.class), paperMapper, mock(MockQuestionMapper.class), llm);
+    }
+
+    private static PaperGenerationJobMapper inMemoryMapper(Map<String, PaperGenerationJob> rows) {
+        PaperGenerationJobMapper mapper = mock(PaperGenerationJobMapper.class);
+        when(mapper.insert(any(PaperGenerationJob.class))).thenAnswer(call -> {
+            PaperGenerationJob row = call.getArgument(0);
+            rows.put(row.getJobId(), copyJob(row));
+            return 1;
+        });
+        when(mapper.updateById(any(PaperGenerationJob.class))).thenAnswer(call -> {
+            PaperGenerationJob changes = call.getArgument(0);
+            PaperGenerationJob stored = rows.get(changes.getJobId());
+            if (stored == null) {
+                return 0;
+            }
+            mergeJob(stored, changes);
+            return 1;
+        });
+        when(mapper.selectById(anyString())).thenAnswer(call -> {
+            PaperGenerationJob stored = rows.get(call.getArgument(0));
+            return stored == null ? null : copyJob(stored);
+        });
+        when(mapper.deleteById(anyString())).thenAnswer(call -> rows.remove(call.getArgument(0)) == null ? 0 : 1);
+        return mapper;
+    }
+
+    private static PaperGenerationJob copyJob(PaperGenerationJob row) {
+        var copy = new PaperGenerationJob();
+        copy.setJobId(row.getJobId());
+        copy.setRunId(row.getRunId());
+        copy.setUserId(row.getUserId());
+        copy.setStatus(row.getStatus());
+        copy.setStage(row.getStage());
+        copy.setPercent(row.getPercent());
+        copy.setEstimatedMs(row.getEstimatedMs());
+        copy.setErrorMessage(row.getErrorMessage());
+        copy.setResultJson(row.getResultJson());
+        copy.setCreatedAt(row.getCreatedAt());
+        copy.setFinishedAt(row.getFinishedAt());
+        copy.setUpdatedAt(row.getUpdatedAt());
+        return copy;
+    }
+
+    private static void mergeJob(PaperGenerationJob target, PaperGenerationJob changes) {
+        if (changes.getRunId() != null) {
+            target.setRunId(changes.getRunId());
+        }
+        if (changes.getUserId() != null) {
+            target.setUserId(changes.getUserId());
+        }
+        if (changes.getStatus() != null) {
+            target.setStatus(changes.getStatus());
+        }
+        if (changes.getStage() != null) {
+            target.setStage(changes.getStage());
+        }
+        if (changes.getPercent() != null) {
+            target.setPercent(changes.getPercent());
+        }
+        if (changes.getEstimatedMs() != null) {
+            target.setEstimatedMs(changes.getEstimatedMs());
+        }
+        if (changes.getErrorMessage() != null) {
+            target.setErrorMessage(changes.getErrorMessage());
+        }
+        if (changes.getResultJson() != null) {
+            target.setResultJson(changes.getResultJson());
+        }
+        if (changes.getCreatedAt() != null) {
+            target.setCreatedAt(changes.getCreatedAt());
+        }
+        if (changes.getFinishedAt() != null) {
+            target.setFinishedAt(changes.getFinishedAt());
+        }
+        if (changes.getUpdatedAt() != null) {
+            target.setUpdatedAt(changes.getUpdatedAt());
+        }
     }
 
     private record Step(PaperService.Stage stage, int percent) {}

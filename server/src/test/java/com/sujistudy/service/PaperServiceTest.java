@@ -191,6 +191,36 @@ class PaperServiceTest {
     }
 
     @Test
+    void savesTheExplicitQuestionCountFromTheSelectedScope() throws Exception {
+        stubGeneration("""
+                {"questions":[
+                  {"stem":"解释 HTTP 缓存的作用。","pointName":"HTTP 缓存"},
+                  {"stem":"说明 TCP 的握手过程。","pointName":"TCP 握手","answer":"握手三次"},
+                  {"stem":"解释 TCP 建连时的初始序号。","pointName":"TCP 握手","answer":"双方分别选取"}
+                ]}
+                """, """
+                {"points":["TCP 握手"]}
+                """);
+
+        var pair = service.generate(RUN_ID, "只考 TCP", 1);
+
+        assertTrue(prompts(2).get(1).contains("恰好生成 1 道题"));
+        assertEquals(1, pair.blank().questions().size());
+        assertEquals(1, pair.answer().questions().size());
+        assertEquals("TCP 握手", pair.blank().questions().get(0).source().get("pointName"));
+        verify(mockQuestionMapper, times(2)).insert(any(MockQuestion.class));
+    }
+
+    @Test
+    void refusesToSavePapersWithFewerValidQuestionsThanRequested() throws Exception {
+        stubGenerationInputs(oneQuestion(), null);
+
+        assertThrows(PaperService.PaperScopeException.class, () -> service.generate(RUN_ID, null, 2));
+
+        verifyNoInteractions(mockPaperMapper, mockQuestionMapper);
+    }
+
+    @Test
     void usesDefaultTemplateForEmptyDescription() throws Exception {
         stubGeneration(oneQuestion());
 
@@ -224,6 +254,22 @@ class PaperServiceTest {
         var exception = assertThrows(IllegalArgumentException.class, () -> service.latest(RUN_ID));
 
         assertEquals("尚未生成模拟卷", exception.getMessage());
+    }
+
+    @Test
+    void readsTheHistoricalPairForTheRequestedBlankPaper() {
+        when(mockPaperMapper.selectById(123L)).thenReturn(paper(123L, RUN_ID, "BLANK"));
+        when(mockPaperMapper.selectList(any())).thenReturn(List.of(paper(122L, RUN_ID, "ANSWER")));
+        when(mockQuestionMapper.selectList(any()))
+                .thenReturn(List.of(paperQuestion("说明 TCP 的握手过程。", null)))
+                .thenReturn(List.of(paperQuestion("说明 TCP 的握手过程。", "握手三次")));
+
+        var pair = service.get(RUN_ID, 123L);
+
+        assertEquals(123L, pair.blank().id());
+        assertEquals(122L, pair.answer().id());
+        assertNull(pair.blank().questions().get(0).answer());
+        assertEquals("握手三次", pair.answer().questions().get(0).answer());
     }
 
     @Test
@@ -293,6 +339,7 @@ class PaperServiceTest {
         assertThrows(MaterialNotFoundException.class, () -> service.answerForBlank(RUN_ID, 1L));
         assertThrows(MaterialNotFoundException.class, () -> service.answerForBlank(RUN_ID, 2L));
         assertThrowsExactly(IllegalArgumentException.class, () -> service.answerForBlank(RUN_ID, 3L));
+        assertThrows(MaterialNotFoundException.class, () -> service.get(RUN_ID, 2L));
         verifyNoInteractions(mockQuestionMapper);
     }
 
@@ -319,6 +366,16 @@ class PaperServiceTest {
     }
 
     private void stubGeneration(String json, String selectionJson) throws Exception {
+        stubGenerationInputs(json, selectionJson);
+        AtomicLong sequence = new AtomicLong();
+        doAnswer(invocation -> {
+            MockPaper paper = invocation.getArgument(0);
+            paper.setId(sequence.incrementAndGet());
+            return 1;
+        }).when(mockPaperMapper).insert(any(MockPaper.class));
+    }
+
+    private void stubGenerationInputs(String json, String selectionJson) throws Exception {
         Pack pack = new Pack();
         pack.setId(100L);
         when(packMapper.selectOne(any())).thenReturn(pack);
@@ -363,13 +420,6 @@ class PaperServiceTest {
             when(llmSupport.completeJson(any())).thenReturn(
                     objectMapper.readTree(selectionJson), objectMapper.readTree(json));
         }
-
-        AtomicLong sequence = new AtomicLong();
-        doAnswer(invocation -> {
-            MockPaper paper = invocation.getArgument(0);
-            paper.setId(sequence.incrementAndGet());
-            return 1;
-        }).when(mockPaperMapper).insert(any(MockPaper.class));
     }
 
     private Question bankQuestion(String type) {

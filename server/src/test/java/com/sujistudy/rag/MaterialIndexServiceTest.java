@@ -19,15 +19,23 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -181,6 +189,119 @@ class MaterialIndexServiceTest {
 
         assertThat(service.indexMaterial(MATERIAL_ID)).isEqualTo(1);
         assertThat(UserContext.current()).isNull();
+    }
+
+    @Test
+    void indexesDifferentMaterialsConcurrentlyWithPerMaterialLocks() throws Exception {
+        when(materials.selectById(anyLong())).thenAnswer(invocation -> {
+            Material material = new Material();
+            material.setId(invocation.getArgument(0));
+            material.setMaterialType(MaterialType.VIDEO);
+            return material;
+        });
+        when(segments.selectList(any())).thenAnswer(invocation -> {
+            VideoSegment segment = new VideoSegment();
+            segment.setId(21L);
+            segment.setMaterialId(MATERIAL_ID);
+            segment.setStartMs(0L);
+            segment.setEndMs(1000L);
+            segment.setText("第一段");
+            return List.of(segment);
+        });
+        CountDownLatch bothEntered = new CountDownLatch(2);
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        when(embedding.embed(any())).thenAnswer(invocation -> {
+            int current = active.incrementAndGet();
+            maxActive.accumulateAndGet(current, Math::max);
+            bothEntered.countDown();
+            assertThat(bothEntered.await(3, TimeUnit.SECONDS)).isTrue();
+            active.decrementAndGet();
+            return List.of(new float[1024]);
+        });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = executor.submit(() -> service.indexMaterial(7L));
+            Future<Integer> second = executor.submit(() -> service.indexMaterial(8L));
+
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(maxActive.get()).isEqualTo(2);
+        assertThat(service.trackedLockCount()).isZero();
+        verify(qdrant, times(2)).upsert(any(), any());
+    }
+
+    @Test
+    void serializesConcurrentIndexingOfTheSameMaterial() throws Exception {
+        givenMaterial(MaterialType.VIDEO);
+        when(segments.selectList(any())).thenReturn(List.of(segment(21L, 0L, "第一段")));
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        when(embedding.embed(any())).thenAnswer(invocation -> {
+            int current = active.incrementAndGet();
+            maxActive.accumulateAndGet(current, Math::max);
+            if (firstEntered.getCount() > 0) {
+                firstEntered.countDown();
+                assertThat(releaseFirst.await(3, TimeUnit.SECONDS)).isTrue();
+            }
+            active.decrementAndGet();
+            return List.of(new float[1024]);
+        });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = executor.submit(() -> service.indexMaterial(MATERIAL_ID));
+            assertThat(firstEntered.await(3, TimeUnit.SECONDS)).isTrue();
+            Future<Integer> second = executor.submit(() -> service.indexMaterial(MATERIAL_ID));
+            Thread.sleep(150);
+            assertThat(second.isDone()).isFalse();
+            assertThat(maxActive.get()).isEqualTo(1);
+            releaseFirst.countDown();
+
+            assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(maxActive.get()).isEqualTo(1);
+        assertThat(service.trackedLockCount()).isZero();
+        verify(qdrant, times(2)).deleteByMaterial(MATERIAL_ID);
+        verify(qdrant, times(2)).upsert(any(), any());
+    }
+
+    @Test
+    void reclaimsTheMaterialLockAfterFailureAndAllowsRetryFromAnotherThread() throws Exception {
+        givenMaterial(MaterialType.VIDEO);
+        String text = "第一段";
+        when(segments.selectList(any())).thenReturn(List.of(segment(21L, 0L, text)));
+        var vectors = List.of(new float[1024]);
+        when(embedding.embed(List.of(text))).thenThrow(new RagUnavailableException("向量不可用")).thenReturn(vectors);
+
+        assertThat(service.indexMaterial(MATERIAL_ID)).isZero();
+        assertThat(service.trackedLockCount()).isZero();
+        verify(qdrant, never()).upsert(any(), any());
+
+        ExecutorService retryWorker = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "material-index-retry");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            Future<Integer> retry = retryWorker.submit(() -> service.indexMaterial(MATERIAL_ID));
+            assertThat(retry.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        } finally {
+            retryWorker.shutdownNow();
+        }
+
+        assertThat(service.trackedLockCount()).isZero();
+        verify(qdrant, times(2)).deleteByMaterial(MATERIAL_ID);
+        verify(qdrant).upsert(any(), eq(vectors));
     }
 
     private void givenMaterial(MaterialType type) {

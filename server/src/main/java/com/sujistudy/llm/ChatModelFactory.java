@@ -25,32 +25,76 @@ public class ChatModelFactory {
     private final StreamingChatModel defaultStreamingModel;
     private final LlmConfigService configs;
     private final ModelEndpointSecurity endpointSecurity;
+    private final LlmRoutingProperties routing;
     private final ConcurrentMap<Long, CachedModel<ChatModel>> models = new ConcurrentHashMap<>();
     private final ConcurrentMap<Long, CachedModel<StreamingChatModel>> streamingModels = new ConcurrentHashMap<>();
     private final ConcurrentMap<Long, CachedModel<ChatModel>> visionModels = new ConcurrentHashMap<>();
     private final ConcurrentMap<ModelCapability, Optional<CachedModel<ChatModel>>> systemModels = new ConcurrentHashMap<>();
     private final ConcurrentMap<ModelCapability, Optional<CachedModel<StreamingChatModel>>> systemStreamingModels = new ConcurrentHashMap<>();
     private final ThreadLocal<ChatModel> selectedModel = new ThreadLocal<>();
+    private volatile CachedFallback fallbackModel;
 
     public ChatModelFactory(ChatModel defaultModel,
                             StreamingChatModel defaultStreamingModel,
                             LlmConfigService configs) {
-        this(defaultModel, defaultStreamingModel, configs, null);
+        this(defaultModel, defaultStreamingModel, configs, null, new LlmRoutingProperties());
     }
 
     @Autowired
     public ChatModelFactory(@Qualifier("magpieChatModel") ChatModel defaultModel,
                             @Qualifier("magpieStreamingChatModel") StreamingChatModel defaultStreamingModel,
                             LlmConfigService configs,
-                            @Autowired(required = false) ModelEndpointSecurity endpointSecurity) {
+                            @Autowired(required = false) ModelEndpointSecurity endpointSecurity,
+                            LlmRoutingProperties routing) {
         this.defaultModel = defaultModel;
         this.defaultStreamingModel = defaultStreamingModel;
         this.configs = configs;
         this.endpointSecurity = endpointSecurity;
+        this.routing = routing == null ? new LlmRoutingProperties() : routing;
+    }
+
+    public ChatModelFactory(ChatModel defaultModel, StreamingChatModel defaultStreamingModel,
+                            LlmConfigService configs, ModelEndpointSecurity endpointSecurity) {
+        this(defaultModel, defaultStreamingModel, configs, endpointSecurity, new LlmRoutingProperties());
     }
 
     public ChatModelFactory(ChatModel defaultModel, LlmConfigService configs) {
-        this(defaultModel, null, configs, null);
+        this(defaultModel, null, configs, null, new LlmRoutingProperties());
+    }
+
+    public String roleModelName(String role) {
+        String model = routing.roleModel(role);
+        return model == null || model.isBlank() ? null : model.strip();
+    }
+
+    public String fallbackModelName() {
+        String model = routing.getFallback().getModel();
+        return model == null || model.isBlank() ? null : model.strip();
+    }
+
+    public ChatModel fallbackModel() {
+        LlmRoutingProperties.Fallback fallback = routing.getFallback();
+        if (fallback == null || !fallback.isConfigured()) {
+            return null;
+        }
+        String baseUrl = fallback.getBaseUrl().strip();
+        String modelName = fallback.getModel().strip();
+        String apiKey = fallback.getApiKey() == null ? "" : fallback.getApiKey().strip();
+        String cacheKey = baseUrl + "|" + modelName + "|" + apiKey;
+        CachedFallback cached = fallbackModel;
+        if (cached != null && cached.cacheKey().equals(cacheKey)) {
+            return cached.model();
+        }
+        synchronized (this) {
+            cached = fallbackModel;
+            if (cached != null && cached.cacheKey().equals(cacheKey)) {
+                return cached.model();
+            }
+            validateEndpoint(baseUrl);
+            ChatModel built = build(new LlmConfigService.Config(baseUrl, modelName, apiKey));
+            fallbackModel = new CachedFallback(cacheKey, built);
+            return built;
+        }
     }
 
     public ChatModel current() {
@@ -243,6 +287,9 @@ public class ChatModelFactory {
     }
 
     private record CachedModel<T>(String baseUrl, T model) {
+    }
+
+    private record CachedFallback(String cacheKey, ChatModel model) {
     }
 
     public record VisionModel(ChatModel chatModel, String modelName) {

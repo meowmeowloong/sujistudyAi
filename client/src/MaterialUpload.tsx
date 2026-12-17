@@ -2,18 +2,20 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CloudUpload, GraduationCap, Link, RotateCw, Trash2, Upload, X } from 'lucide-react';
 import {
-  completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus,
-  importVideoFromUrl, initUpload, listActiveUploads, uploadPart,
+  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus,
+  importVideoFromUrl, initUpload, listActiveUploads, presignUploadPart, putPresignedPart, uploadPart,
 } from './api';
 import type { AuthConfig, IlearnSessionView, Material, MaterialType } from './api';
 import { GlassSelect } from './components/GlassSelect';
 import IlearnImportModal from './components/IlearnImportModal';
 import { errorMessage } from './lib/formatters';
+import { computeFileFingerprint } from './lib/fileFingerprint';
 import { registerLocalSlide } from './lib/localSlideCache';
 import { registerLocalVideo } from './lib/localVideoCache';
 import { inferMaterialType, materialTypes, stageLabels } from './lib/materials';
 
 const chunkSize = 5 * 1024 * 1024;
+const uploadConcurrency = 3;
 const pendingUploadsKey = 'sujistudy.pendingUploads';
 
 type PendingUploadRecord = {
@@ -52,10 +54,105 @@ type UploadItem = {
   phase: 'queued' | 'uploading' | 'failed' | 'uploaded';
   percent: number;
   acknowledgedParts: number;
+  fileHash?: string;
   material?: Material;
   uploadId?: string;
   error?: string;
 };
+
+class PartUploadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PartUploadError';
+  }
+}
+
+class FingerprintConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FingerprintConflictError';
+  }
+}
+
+async function uploadPartWithPresign(
+  uploadId: string,
+  partNo: number,
+  chunk: Blob,
+  fileHash: string,
+  fileSize: number,
+  signal: AbortSignal,
+) {
+  let presigned: { url: string } | null = null;
+  try {
+    presigned = await presignUploadPart(uploadId, partNo, { fileHash, fileSize, partSize: chunk.size }, signal);
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    if (cause instanceof ApiError) {
+      if (cause.status === 409) {
+        throw new FingerprintConflictError(
+          cause.message || '文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。',
+        );
+      }
+      if (cause.status !== 501) throw cause;
+    } else {
+      throw cause;
+    }
+  }
+  if (presigned) {
+    try {
+      await putPresignedPart(presigned.url, chunk, signal);
+      return;
+    } catch (cause) {
+      if (signal.aborted) throw cause;
+      // MinIO 直传不可用时平滑回退后端中转接口。
+    }
+  }
+  await uploadPart(uploadId, partNo, chunk);
+}
+
+async function uploadPendingParts(
+  uploadId: string,
+  file: File,
+  totalParts: number,
+  uploadedSet: Set<number>,
+  fileHash: string,
+  signal: AbortSignal,
+  onProgress: (doneParts: number) => void,
+) {
+  const pending: number[] = [];
+  for (let partNo = 1; partNo <= totalParts; partNo += 1) {
+    if (!uploadedSet.has(partNo)) pending.push(partNo);
+  }
+  if (pending.length === 0) return;
+  let nextIndex = 0;
+  let failure: unknown;
+  async function worker() {
+    while (failure === undefined && !signal.aborted) {
+      const partNo = pending[nextIndex];
+      nextIndex += 1;
+      if (partNo === undefined) return;
+      const start = (partNo - 1) * chunkSize;
+      const end = Math.min(start + chunkSize, file.size);
+      try {
+        await uploadPartWithPresign(uploadId, partNo, file.slice(start, end), fileHash, file.size, signal);
+        if (signal.aborted) return;
+        uploadedSet.add(partNo);
+        onProgress(uploadedSet.size);
+      } catch (cause) {
+        if (signal.aborted) return;
+        failure ??= cause;
+        if (cause instanceof FingerprintConflictError) throw cause;
+        const reason = errorMessage(cause);
+        throw new PartUploadError(reason ? `第 ${partNo} 个分片上传失败：${reason}` : `第 ${partNo} 个分片上传失败`);
+      }
+    }
+  }
+  const workerCount = Math.min(uploadConcurrency, pending.length);
+  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+  if (signal.aborted) return;
+  const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
+}
 
 function readPendingUploads(): PendingUploadRecord[] {
   try {
@@ -263,6 +360,7 @@ export default function MaterialUpload({
     updateItem(item.id, { phase: 'uploading', error: undefined });
     let material = item.material;
     let uploadId = item.uploadId;
+    let fileHash = item.fileHash;
     const hadSession = Boolean(uploadId);
     const totalParts = Math.ceil(file.size / chunkSize);
     let operation = '创建材料';
@@ -273,9 +371,16 @@ export default function MaterialUpload({
         updateItem(item.id, { material });
       }
 
+      if (!fileHash) {
+        operation = '计算文件指纹';
+        fileHash = await computeFileFingerprint(file);
+        if (signal.aborted) return;
+        updateItem(item.id, { fileHash });
+      }
+
       if (!uploadId) {
         operation = '初始化上传';
-        const session = await initUpload(material.id, totalParts);
+        const session = await initUpload(material.id, totalParts, { fileHash, fileSize: file.size });
         if (signal.aborted) return;
         uploadId = session.uploadId;
         updateItem(item.id, { uploadId });
@@ -311,19 +416,14 @@ export default function MaterialUpload({
       }
 
       if (!alreadyCompleted) {
-        for (let partNo = 1; partNo <= totalParts; partNo += 1) {
-          if (uploadedSet.has(partNo)) continue;
-          const start = (partNo - 1) * chunkSize;
-          const end = Math.min(start + chunkSize, file.size);
-          operation = `第 ${partNo} 个分片上传`;
-          await uploadPart(uploadId, partNo, file.slice(start, end));
-          if (signal.aborted) return;
-          uploadedSet.add(partNo);
+        operation = '分片上传';
+        await uploadPendingParts(uploadId, file, totalParts, uploadedSet, fileHash, signal, (doneParts) => {
           updateItem(item.id, {
-            acknowledgedParts: uploadedSet.size,
-            percent: Math.round((uploadedSet.size / totalParts) * 100),
+            acknowledgedParts: doneParts,
+            percent: Math.round((doneParts / totalParts) * 100),
           });
-        }
+        });
+        if (signal.aborted) return;
 
         operation = '合并文件';
         await completeUpload(uploadId);
@@ -344,7 +444,10 @@ export default function MaterialUpload({
     } catch (cause) {
       if (signal.aborted) return;
       const reason = errorMessage(cause);
-      updateItem(item.id, { phase: 'failed', error: reason ? `${operation}失败：${reason}` : `${operation}失败` });
+      const message = cause instanceof PartUploadError || cause instanceof FingerprintConflictError
+        ? reason
+        : reason ? `${operation}失败：${reason}` : `${operation}失败`;
+      updateItem(item.id, { phase: 'failed', error: message });
     }
   }
 
@@ -391,6 +494,10 @@ export default function MaterialUpload({
     updateInterrupted(entry.uploadId, { phase: 'resuming', error: undefined });
     let operation = '读取上传进度';
     try {
+      operation = '计算文件指纹';
+      const fileHash = await computeFileFingerprint(file);
+      if (signal.aborted) return;
+      operation = '读取上传进度';
       const status = await getUploadStatus(entry.uploadId, signal);
       if (signal.aborted) return;
       if (status.status === 'EXPIRED') {
@@ -398,19 +505,14 @@ export default function MaterialUpload({
       }
       const uploadedSet = new Set(status.uploadedParts ?? entry.uploadedParts);
       if (status.status !== 'DONE') {
-        for (let partNo = 1; partNo <= totalParts; partNo += 1) {
-          if (uploadedSet.has(partNo)) continue;
-          const start = (partNo - 1) * chunkSize;
-          const end = Math.min(start + chunkSize, file.size);
-          operation = `第 ${partNo} 个分片上传`;
-          await uploadPart(entry.uploadId, partNo, file.slice(start, end));
-          if (signal.aborted) return;
-          uploadedSet.add(partNo);
+        operation = '分片上传';
+        await uploadPendingParts(entry.uploadId, file, totalParts, uploadedSet, fileHash, signal, (doneParts) => {
           updateInterrupted(entry.uploadId, {
-            doneParts: uploadedSet.size,
-            percent: Math.round((uploadedSet.size / totalParts) * 100),
+            doneParts,
+            percent: Math.round((doneParts / totalParts) * 100),
           });
-        }
+        });
+        if (signal.aborted) return;
         operation = '合并文件';
         await completeUpload(entry.uploadId);
         if (signal.aborted) return;
@@ -448,9 +550,12 @@ export default function MaterialUpload({
     } catch (cause) {
       if (signal.aborted) return;
       const reason = errorMessage(cause);
+      const message = cause instanceof PartUploadError || cause instanceof FingerprintConflictError
+        ? reason
+        : reason ? `${operation}失败：${reason}` : `${operation}失败`;
       updateInterrupted(entry.uploadId, {
         phase: 'idle',
-        error: reason ? `${operation}失败：${reason}` : `${operation}失败`,
+        error: message,
       });
     } finally {
       active.current = false;

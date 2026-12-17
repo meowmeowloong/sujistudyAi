@@ -38,6 +38,8 @@ import java.util.Set;
 @Service
 public class PaperService {
 
+    public static final int DEFAULT_QUESTION_COUNT = 10;
+    public static final int MAX_QUESTION_COUNT = 20;
     private static final String ANSWER = "ANSWER";
     private static final String BLANK = "BLANK";
 
@@ -72,6 +74,18 @@ public class PaperService {
 
     @Transactional
     public PaperPair generate(String runId, String description, ProgressSink progress) {
+        return generate(runId, description, null, progress);
+    }
+
+    @Transactional
+    public PaperPair generate(String runId, String description, int questionCount) {
+        if (questionCount < 1 || questionCount > MAX_QUESTION_COUNT) {
+            throw new IllegalArgumentException("模拟卷题数须为 1 至 " + MAX_QUESTION_COUNT + " 道");
+        }
+        return generate(runId, description, questionCount, (stage, percent) -> {});
+    }
+
+    private PaperPair generate(String runId, String description, Integer questionCount, ProgressSink progress) {
         Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery().eq(Pack::getRunId, runId));
         if (pack == null) {
             throw new IllegalArgumentException("尚未生成复习笔记");
@@ -83,12 +97,19 @@ public class PaperService {
         String storedDescription = blankToNull(description == null ? null : description.strip());
         progress.update(Stage.SELECTING, 20);
         if (storedDescription != null) {
-            points = selectPoints(points, description);
+            points = selectPoints(points, description, questionCount != null);
+        }
+        if (questionCount != null && points.isEmpty()) {
+            throw new PaperScopeException("出题范围内没有可用考点，请调整范围。");
         }
         String scope = storedDescription == null ? "使用默认模板，覆盖所列考点。"
                 : "按以下描述限定出题范围与难度：\n" + storedDescription
-                + "\n只从与该描述相关的考点中出题，不相关的考点不要出。题量可以少于 10 题，"
+                + "\n只从与该描述相关的考点中出题，不相关的考点不要出。"
+                + (questionCount == null ? "题量可以少于 " + DEFAULT_QUESTION_COUNT + " 题，" : "")
                 + "不得为了凑满题量引入范围外考点。";
+        String target = questionCount == null
+                ? "目标为 " + DEFAULT_QUESTION_COUNT + " 道，题量服从出题范围"
+                : "在给定范围内恰好生成 " + questionCount + " 道题";
         Map<Long, PackEvidence> firstEvidence = firstEvidenceByPoint(points);
         Map<String, Map<String, String>> sourcesByPointName = new LinkedHashMap<>();
         StringBuilder pointText = new StringBuilder();
@@ -98,7 +119,7 @@ public class PaperService {
             pointText.append("- ").append(pointName).append('\n');
         }
         String prompt = """
-                请根据复习包生成模拟题，目标为 10 道，题量服从出题范围，禁止编造材料外的考点。
+                请根据复习包生成模拟题，%s，禁止编造材料外的考点。
                 参考题库题型频次安排题型。答案和解题步骤按教材符号与步骤组织。
                 答案和步骤仅放入 answer 和 steps 字段，留白版不得出现答案或步骤。
                 %s
@@ -109,11 +130,17 @@ public class PaperService {
                 每题包含 type、pointName、stem、options、answer、steps。
                 pointName 必须与上面给定的一个考点名逐字一致。
                 options 为字符串数组，无选项时填 null。
-                """.formatted(scope, writeJson(frequencies), pointText);
+                """.formatted(target, scope, writeJson(frequencies), pointText);
         progress.update(Stage.GENERATING, 25);
         JsonNode generated = llmSupport.completeJson(prompt);
         progress.update(Stage.GENERATING, 85);
         List<QuestionView> questions = parseQuestions(generated.path("questions"), sourcesByPointName);
+        if (questionCount != null) {
+            if (questions.size() < questionCount) {
+                throw new PaperScopeException("生成的有效题目不足，请减少题数或调整范围。");
+            }
+            questions = questions.subList(0, questionCount);
+        }
         progress.update(Stage.SAVING, 92);
         // 同一运行的两份卷连续写入，避免并发生成时交错。
         HarnessRun run = harnessRunMapper.selectOne(Wrappers.<HarnessRun>lambdaQuery()
@@ -128,7 +155,7 @@ public class PaperService {
         return new PaperPair(answer, blank);
     }
 
-    private List<PackPoint> selectPoints(List<PackPoint> points, String description) {
+    private List<PackPoint> selectPoints(List<PackPoint> points, String description, boolean requireMatch) {
         String selectionPrompt = """
                 请从以下复习包考点中筛选模拟卷考点。
                 用户描述：
@@ -142,10 +169,13 @@ public class PaperService {
         try {
             selection = llmSupport.completeJson(selectionPrompt).path("points");
         } catch (RuntimeException exception) {
+            if (requireMatch) {
+                throw exception;
+            }
             return points;
         }
         if (!selection.isArray()) {
-            return points;
+            return requireMatch ? List.of() : points;
         }
         Set<String> selectedNames = new HashSet<>();
         for (JsonNode entry : selection) {
@@ -156,7 +186,7 @@ public class PaperService {
         List<PackPoint> selected = points.stream()
                 .filter(point -> selectedNames.contains(point.getPointName().strip()))
                 .toList();
-        return selected.isEmpty() ? points : selected;
+        return selected.isEmpty() && !requireMatch ? points : selected;
     }
 
     private Map<String, Integer> questionTypeFrequencies(String runId) {
@@ -279,7 +309,17 @@ public class PaperService {
         return new PaperPair(toView(answer), toView(blank));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PaperPair get(String runId, Long paperId) {
+        PaperView blank = requireBlankPaper(runId, paperId);
+        return new PaperPair(answerForBlank(runId, blank), blank);
+    }
+
     PaperView answerForBlank(String runId, Long paperId) {
+        return answerForBlank(runId, requireBlankPaper(runId, paperId));
+    }
+
+    private PaperView requireBlankPaper(String runId, Long paperId) {
         if (paperId == null || paperId <= 0) {
             throw new IllegalArgumentException("请提供有效的模拟卷编号");
         }
@@ -290,19 +330,22 @@ public class PaperService {
         if (!BLANK.equals(blank.getVariant())) {
             throw new IllegalArgumentException("仅支持提交留白卷");
         }
+        return toView(blank);
+    }
 
-        List<QuestionView> blankQuestions = toView(blank).questions();
+    private PaperView answerForBlank(String runId, PaperView blank) {
+        List<QuestionView> blankQuestions = blank.questions();
         List<MockPaper> earlierPapers = mockPaperMapper.selectList(Wrappers.<MockPaper>lambdaQuery()
                 .select(MockPaper::getId, MockPaper::getDescription, MockPaper::getVariant)
                 .eq(MockPaper::getRunId, runId)
                 .in(MockPaper::getVariant, ANSWER, BLANK)
-                .lt(MockPaper::getId, paperId)
+                .lt(MockPaper::getId, blank.id())
                 .orderByAsc(MockPaper::getId));
         // 每次生成先写答案卷，后写留白卷。数量重新持平时，此前的卷已全部配对。
         List<MockPaper> openGroup = new ArrayList<>();
         int openPairs = 0;
         for (MockPaper earlier : earlierPapers) {
-            if (!Objects.equals(earlier.getDescription(), blank.getDescription())) {
+            if (!Objects.equals(earlier.getDescription(), blank.description())) {
                 continue;
             }
             openPairs += ANSWER.equals(earlier.getVariant()) ? 1 : -1;
@@ -390,6 +433,12 @@ public class PaperService {
     }
 
     public enum Stage { PREPARING, SELECTING, GENERATING, SAVING, DONE }
+
+    public static final class PaperScopeException extends RuntimeException {
+        private PaperScopeException(String message) {
+            super(message);
+        }
+    }
 
     @FunctionalInterface
     public interface ProgressSink {

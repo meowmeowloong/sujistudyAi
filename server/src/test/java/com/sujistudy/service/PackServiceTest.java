@@ -118,7 +118,7 @@ class PackServiceTest {
         doAnswer(call -> {
             cached.set(call.getArgument(1));
             return null;
-        }).when(values).set(eq(CACHE_KEY), anyString(), eq(Duration.ofMinutes(15)));
+        }).when(values).set(eq(CACHE_KEY), anyString(), any(Duration.class));
 
         var first = packService.getPack(RUN_ID);
         var second = packService.getPack(RUN_ID);
@@ -139,13 +139,13 @@ class PackServiceTest {
         when(redis.opsForValue()).thenReturn(values);
         var failure = new RedisConnectionFailureException("fixture connection error");
         when(values.get(CACHE_KEY)).thenThrow(failure);
-        doThrow(failure).when(values).set(eq(CACHE_KEY), anyString(), eq(Duration.ofMinutes(15)));
+        doThrow(failure).when(values).set(eq(CACHE_KEY), anyString(), any(Duration.class));
 
         var view = packService.getPack(RUN_ID);
 
         assertThat(view.pack().getRunId()).isEqualTo(RUN_ID);
         assertThat(view.points()).hasSize(1);
-        verify(values).set(eq(CACHE_KEY), anyString(), eq(Duration.ofMinutes(15)));
+        verify(values).set(eq(CACHE_KEY), anyString(), any(Duration.class));
     }
 
     private void givenSavedPack() {

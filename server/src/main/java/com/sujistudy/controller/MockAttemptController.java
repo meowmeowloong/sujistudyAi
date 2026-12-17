@@ -53,6 +53,11 @@ public class MockAttemptController {
         return service.latest(runId, UserContext.require());
     }
 
+    @GetMapping("/attempts/{attemptId}")
+    public Diagnosis get(@PathVariable("runId") String runId, @PathVariable("attemptId") Long attemptId) {
+        return service.get(runId, UserContext.require(), attemptId);
+    }
+
     @ExceptionHandler(LimitExceededException.class)
     public ResponseEntity<Map<String, String>> rateLimited(LimitExceededException exception) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).contentType(MediaType.APPLICATION_JSON)

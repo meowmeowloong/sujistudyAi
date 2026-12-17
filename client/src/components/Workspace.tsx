@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { ArrowRight, BookOpen, Shield, Sparkles, UserRound } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Minimize2, Shield, Sparkles, UserRound } from 'lucide-react';
 import { getToken, listMaterials, listNotes, me, setToken, startRun } from '../api';
 import type { Material, ModelCapability, NoteSummary, PackEvidence, PackView, UserProfile } from '../api';
 import AssistantPanel from '../AssistantPanel';
+import { assistantPath, followLink, readAssistantPath, readStudyTarget, studyPath } from '../lib/assistantLinks';
 import { errorMessage, requestFailure } from '../lib/formatters';
 import { readRecentRuns, readRunId, rememberRun, removeRecentRun, writeRunId } from '../lib/storage';
+import { useAssistant } from '../lib/useAssistant';
 import { useStudyRun } from '../lib/useStudyRun';
 import AdminConsole from './AdminConsole';
+import AssistantFloating from './AssistantFloating';
 import FloatingRail from './FloatingRail';
 import type { RailView } from './FloatingRail';
 import MaterialsView from './MaterialsView';
@@ -24,7 +27,10 @@ import VideoSummaryModal from './VideoSummaryModal';
 
 export default function Workspace({ profile, token }: { profile: UserProfile; token: string }) {
   const [initialRun] = useState(readRunId);
-  const [view, setView] = useState<RailView>(initialRun ? 'notes' : 'materials');
+  const [initialAssistant] = useState(readAssistantPath);
+  const [initialTarget] = useState(() => readStudyTarget(window.location.search));
+  const [assistantRoute, setAssistantRoute] = useState(initialAssistant);
+  const [view, setView] = useState<Exclude<RailView, 'assistant'>>(initialRun ? 'notes' : 'materials');
   const [profileState, setProfileState] = useState(profile);
   const [adminOpen, setAdminOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -42,8 +48,12 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   const [startFailure, setStartFailure] = useState<ReturnType<typeof requestFailure> | null>(null);
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
   const [videoSummary, setVideoSummary] = useState<{ material: Material; trigger: HTMLButtonElement } | null>(null);
-  const [assistantDraft, setAssistantDraft] = useState<{ text: string } | null>(null);
-  const [citation, setCitation] = useState<{ pointId: number } | null>(null);
+  const [assistantFloating, setAssistantFloating] = useState(false);
+  const [assistantFocus, setAssistantFocus] = useState(0);
+  const [paperTarget, setPaperTarget] = useState(initialTarget.paper);
+  const [citation, setCitation] = useState<{ pointId: number } | null>(() => initialTarget.pointId ? { pointId: initialTarget.pointId } : null);
+  const assistantHeading = useId();
+  const assistantOpener = useRef<HTMLElement | null>(null);
   const content = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const urlRunId = useRef(initialRun);
@@ -56,6 +66,19 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   const notify = useToast();
   const quota = profileState.quota;
   const isAdmin = profileState.role === 'ADMIN';
+  const assistantPage = assistantRoute !== undefined;
+
+  const replaceAssistantPath = useCallback((sessionId: string | null) => {
+    if (readAssistantPath() === undefined) return;
+    window.history.replaceState(window.history.state, '', assistantPath(sessionId));
+    setAssistantRoute(sessionId);
+  }, []);
+  const assistant = useAssistant(replaceAssistantPath);
+  const { activate: activateAssistant, select: selectAssistant } = assistant;
+
+  useEffect(() => {
+    if (assistantRoute === null && assistant.active.sessionId) replaceAssistantPath(assistant.active.sessionId);
+  }, [assistant.active.sessionId, assistantRoute, replaceAssistantPath]);
 
   useEffect(() => {
     setProfileState(profile);
@@ -133,40 +156,71 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
     };
   }, [refreshMaterials]);
 
+  const restoreLocation = useCallback(() => {
+    const assistantSession = readAssistantPath();
+    setAssistantRoute(assistantSession);
+    if (assistantSession !== undefined) {
+      setAssistantFloating(false);
+      setAdminOpen(false);
+      if (assistantSession) selectAssistant(assistantSession);
+      activateAssistant();
+      return;
+    }
+    const id = readRunId();
+    const target = id ? readStudyTarget(window.location.search) : { pointId: null, paper: null };
+    setCitation(target.pointId ? { pointId: target.pointId } : null);
+    setPaperTarget(target.paper);
+    if (target.pointId || target.paper) {
+      setView('notes');
+      setAdminOpen(false);
+      setAssistantFloating(false);
+      clearPreviews();
+    }
+    if (id === urlRunId.current) return;
+    urlRunId.current = id;
+    if (startRequest.current) {
+      startRequest.current = null;
+      setStarting(false);
+    }
+    setStartFailure(null);
+    setView(id ? 'notes' : 'materials');
+    clearPreviews();
+    load(id);
+  }, [activateAssistant, clearPreviews, load, selectAssistant]);
+
   useEffect(() => {
     load(initialRun);
-    const restore = () => {
-      const id = readRunId();
-      if (id === urlRunId.current) return;
-      urlRunId.current = id;
-      if (startRequest.current) {
-        startRequest.current = null;
-        setStarting(false);
-      }
-      setStartFailure(null);
-      setView(id ? 'notes' : 'materials');
-      clearPreviews();
-      setAssistantDraft(null);
-      setCitation(null);
-      load(id);
-    };
-    window.addEventListener('popstate', restore);
-    return () => window.removeEventListener('popstate', restore);
-  }, [clearPreviews, initialRun, load]);
+    if (initialAssistant !== undefined) restoreLocation();
+    window.addEventListener('popstate', restoreLocation);
+    return () => window.removeEventListener('popstate', restoreLocation);
+  }, [initialAssistant, initialRun, load, restoreLocation]);
 
   useLayoutEffect(() => {
     (document.scrollingElement ?? document.documentElement).scrollTop = 0;
-  }, [view, studyRun.id]);
+  }, [assistantPage, view, studyRun.id]);
 
   useLayoutEffect(() => {
-    if (view === 'notes' && focusNotes.current) {
+    if (!assistantPage && view === 'notes' && focusNotes.current) {
       heading.current?.focus({ preventScroll: true });
       focusNotes.current = false;
     }
-  }, [view, studyRun.id, studyRun.pack]);
+  }, [assistantPage, view, studyRun.id, studyRun.pack]);
+
+  useLayoutEffect(() => {
+    if (assistantPage) document.getElementById(assistantHeading)?.focus({ preventScroll: true });
+  }, [assistantHeading, assistantPage]);
 
   const pack = studyRun.pack;
-  const shouldLoadNotes = view === 'notes' && !adminOpen && !pack && !starting && !studyRun.loading;
+  const shouldLoadNotes = view === 'notes' && !assistantPage && !adminOpen && !pack && !starting && !studyRun.loading;
+  const currentNote = pack && (view === 'notes' || assistantPage) && !adminOpen
+    ? { runId: pack.pack.runId, runTitle: pack.pack.title || '复习笔记' } : undefined;
+  const boundId = assistant.active.runId;
+  const contextTitle = boundId ? assistant.active.runTitle
+    || (pack?.pack.runId === boundId ? pack.pack.title : null)
+    || notes?.find(({ runId }) => runId === boundId)?.title
+    || recent.find(({ runId }) => runId === boundId)?.title
+    || '复习笔记' : null;
+  const noteContext = currentNote ?? (boundId && contextTitle ? { runId: boundId, runTitle: contextTitle } : undefined);
 
   useEffect(() => {
     if (!shouldLoadNotes) return;
@@ -186,10 +240,15 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
     return () => controller.abort();
   }, [shouldLoadNotes, notesRetry]);
 
+  function navigate(href: string) {
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (current !== href) window.history.pushState(window.history.state, '', href);
+    restoreLocation();
+  }
+
   function openRun(id: string) {
     if (startRequest.current || (studyRun.generated && studyRun.loading)) return;
-    writeRunId(id);
-    urlRunId.current = id;
+    navigate(studyPath(id));
     setView('notes');
     clearPreviews();
     setStartFailure(null);
@@ -200,9 +259,6 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
       return;
     }
     focusNotes.current = true;
-    setCitation(null);
-    setAssistantDraft(null);
-    load(id);
   }
 
   async function generate(ids: number[]) {
@@ -216,11 +272,11 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
       const updated = rememberRun(profile.id, result.runId, '复习笔记');
       if (getToken() === token) setRecent(updated);
       if (startRequest.current !== request) return;
-      writeRunId(result.runId);
+      if (readAssistantPath() === undefined) window.history.pushState(window.history.state, '', studyPath(result.runId));
       urlRunId.current = result.runId;
       clearPreviews();
       setCitation(null);
-      setAssistantDraft(null);
+      setPaperTarget(null);
       load(result.runId, true);
     } catch (cause) {
       if (startRequest.current === request) setStartFailure(requestFailure(cause));
@@ -234,16 +290,45 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
   }
 
   function selectView(next: RailView) {
+    if (next === 'assistant') {
+      activateAssistant(currentNote);
+      return;
+    }
     setAdminOpen(false);
+    if (assistantPage) navigate(studyPath(studyRun.id));
     if (view === next) return;
     clearPreviews();
     setView(next);
   }
 
   function toggleAdmin() {
+    if (assistantPage) navigate(studyPath(studyRun.id));
     if (preview?.kind === 'material') setPreview(null);
     setAdminOpen((open) => !open);
   }
+
+  function openAssistant(trigger?: HTMLElement) {
+    const active = trigger ?? document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) assistantOpener.current = active;
+    activateAssistant(currentNote);
+    setAssistantFloating(true);
+    setAssistantFocus((value) => value + 1);
+  }
+
+  function closeAssistant(restoreFocus: boolean) {
+    setAssistantFloating(false);
+    if (!restoreFocus) return;
+    const opener = assistantOpener.current;
+    if (opener?.isConnected && !opener.closest('[hidden]')) opener.focus({ preventScroll: true });
+    else document.querySelector<HTMLElement>('.assistant-launcher')?.focus({ preventScroll: true });
+  }
+
+  function selectAssistantSession(sessionId: string) {
+    if (assistantPage) navigate(assistantPath(sessionId));
+    else selectAssistant(sessionId);
+  }
+
+  const returnToWorkspace = studyPath(studyRun.id, paperTarget ?? (citation ? { pointId: citation.pointId } : undefined));
 
   function selectPreview(selection: PreviewSelection, trigger?: HTMLButtonElement) {
     const active = trigger ?? document.activeElement;
@@ -294,8 +379,6 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
       <div className="app-bar glass">
         <Brand />
         <div className="account-actions">
-          {pack && <AssistantPanel key={pack.pack.runId} runId={pack.pack.runId} available={!adminOpen && view === 'notes'}
-            draftRequest={assistantDraft} onCitation={(pointId) => setCitation({ pointId })} />}
           {isAdmin && <button type="button" className="account-admin" aria-pressed={adminOpen} onClick={toggleAdmin}>
             <Shield aria-hidden="true" />管理后台
           </button>}
@@ -309,7 +392,20 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
         </div>
       </div>
     </header>
-    <FloatingRail view={view} onSelectView={selectView} materialCount={materialCount} noteCount={notes?.length ?? recent.length}
+    <FloatingRail view={assistantPage ? 'assistant' : view} onSelectView={selectView}
+      materialCount={materialCount} noteCount={notes?.length ?? recent.length}
+      assistant={{
+        sessions: assistant.sessions, activeId: assistant.active.sessionId, loading: assistant.loadingSessions,
+        creating: assistant.creating || !!assistant.deleting,
+        onSelect: (sessionId, anchor) => {
+          selectAssistantSession(sessionId);
+          if (!assistantPage) openAssistant(anchor);
+        },
+        onNew: (trigger) => {
+          if (!assistantPage) openAssistant(trigger);
+          void assistant.startNew();
+        },
+      }}
       isAdmin={isAdmin} adminOpen={adminOpen} onToggleAdmin={toggleAdmin}
       keepOpen={settings?.fromRail} onOpenSettings={(event) => openSettings(event, 'chat', true)} onLogout={() => {
         writeRunId(null, 'replace');
@@ -319,8 +415,21 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
       onDismiss={() => setSettings(null)} onConfigChanged={refreshProfile} />
 
     <main id="workspace-content" ref={content} tabIndex={-1}
-      className={`workbench paper-bg workbench--${adminOpen ? 'admin' : view}${!adminOpen && preview ? ' has-preview' : ''}`}>
-      {adminOpen && isAdmin && (
+      className={`workbench paper-bg workbench--${assistantPage ? 'assistant' : adminOpen ? 'admin' : view}${!assistantPage && !adminOpen && preview ? ' has-preview' : ''}`}>
+      {assistantPage && <section className="assistant-page glass" aria-labelledby={assistantHeading}>
+        <AssistantPanel assistant={assistant} headingId={assistantHeading} contextTitle={contextTitle} note={noteContext} fullPage
+          onSelect={selectAssistantSession} onNavigate={navigate} headerActions={<>
+            <a className="assistant-icon-action" href={returnToWorkspace} title="切换为浮窗" aria-label="切换为浮窗"
+              onClick={(event) => followLink(event, (href) => {
+                navigate(href);
+                openAssistant();
+              })}><Minimize2 size={17} aria-hidden="true" /></a>
+            <a className="assistant-icon-action" href={returnToWorkspace} onClick={(event) => followLink(event, navigate)}>
+              <ArrowLeft size={17} aria-hidden="true" />返回工作区
+            </a>
+          </>} />
+      </section>}
+      {!assistantPage && adminOpen && isAdmin && (
         <div className="workspace-sheet glass">
           <AdminConsole
             currentUserId={profileState.id}
@@ -329,7 +438,7 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
           />
         </div>
       )}
-      <div className="workspace-body glass" hidden={adminOpen}>
+      <div className="workspace-body glass" hidden={adminOpen || assistantPage}>
         {profileState.hasChatModel === false && !bannerDismissed && (
           <div className="model-banner" role="status">
             <div className="model-banner-text">
@@ -350,7 +459,7 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
         <div hidden={view !== 'materials'}>
           <MaterialsView userId={profileState.id} materials={materials} loading={materialsLoading} loadError={materialsError}
             onRefresh={refreshMaterials} onCountChange={setMaterialCount} onGenerate={(ids) => void generate(ids)} busy={starting || studyRun.loading}
-            active={!adminOpen && view === 'materials'}
+            active={!assistantPage && !adminOpen && view === 'materials'}
             onPreviewMaterial={(material, trigger) => selectPreview({ kind: 'material', material }, trigger)}
             onFilterChange={() => setPreview(null)} onOpenSummary={openVideoSummary} onMaterialDeleted={removeMaterial}
             isMaterialDeleted={isMaterialDeleted} history={<ReviewHistory {...history} />} generation={generation} />
@@ -363,9 +472,13 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
             </div>
             <ReviewHistory {...history} compact />
           </header>
-          {pack ? <NotesView key={pack.pack.runId} pack={pack} active={!adminOpen && view === 'notes'}
+          {pack ? <NotesView key={pack.pack.runId} pack={pack} active={!assistantPage && !adminOpen && view === 'notes'}
             preview={preview?.kind === 'evidence' ? preview.evidence : null} citation={citation} onPreview={showEvidence}
-            onAsk={(text) => setAssistantDraft({ text })} onOpenSettings={openSettings} onQuotaChanged={refreshProfile} />
+            paperTarget={paperTarget} onAsk={(text) => {
+              if (!currentNote) return;
+              assistant.prepareDraft(currentNote, text);
+              openAssistant();
+            }} onOpenSettings={openSettings} onQuotaChanged={refreshProfile} />
             : starting || studyRun.loading ? <>
               <Skeleton label={starting || studyRun.generated ? '正在生成复习笔记…' : '正在加载复习笔记…'} />
               {(starting || studyRun.generated || studyRun.run) && <RunProgress run={studyRun.run} busy />}
@@ -398,8 +511,11 @@ export default function Workspace({ profile, token }: { profile: UserProfile; to
             </>}
         </div>
       </div>
-      {!adminOpen && preview && <PreviewPanel selection={preview} onClose={closePreview} onOpenSummary={openVideoSummary} />}
+      {!assistantPage && !adminOpen && preview && <PreviewPanel selection={preview} onClose={closePreview} onOpenSummary={openVideoSummary} />}
     </main>
+    <AssistantFloating assistant={assistant} open={!assistantPage && assistantFloating} showTrigger={!assistantPage}
+      contextTitle={contextTitle} note={noteContext} focusKey={assistantFocus} onOpen={openAssistant} onClose={closeAssistant}
+      onSelect={selectAssistantSession} onNavigate={navigate} />
     {videoSummary && <VideoSummaryModal key={videoSummary.material.id} {...videoSummary} fallbackFocus={content}
       onClose={() => setVideoSummary(null)} />}
   </div>;

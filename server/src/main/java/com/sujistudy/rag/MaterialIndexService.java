@@ -14,6 +14,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 @Service
 public class MaterialIndexService {
@@ -26,6 +28,7 @@ public class MaterialIndexService {
     private final ChunkingService chunking;
     private final EmbeddingClient embedding;
     private final QdrantClient qdrant;
+    private final ConcurrentHashMap<Long, LockSlot> locks = new ConcurrentHashMap<>();
 
     public MaterialIndexService(MaterialMapper materials, MaterialBlockMapper blocks, VideoSegmentMapper segments,
                                 ChunkingService chunking, EmbeddingClient embedding, QdrantClient qdrant) {
@@ -37,8 +40,21 @@ public class MaterialIndexService {
         this.qdrant = qdrant;
     }
 
-    // 预处理与管理员回填共用此服务，串行重建以防删除与写入交错。
-    public synchronized int indexMaterial(long materialId) {
+    // 预处理与管理员回填共用此服务，同一材料串行重建以防删除与写入交错。
+    public int indexMaterial(long materialId) {
+        LockSlot slot = acquireLock(materialId);
+        try {
+            return indexMaterialLocked(materialId);
+        } finally {
+            releaseLock(materialId, slot);
+        }
+    }
+
+    int trackedLockCount() {
+        return locks.size();
+    }
+
+    private int indexMaterialLocked(long materialId) {
         Long previousUserId = UserContext.current();
         boolean previousOwnKeyRequired = UserContext.requiresOwnKey();
         try {
@@ -92,5 +108,34 @@ public class MaterialIndexService {
             }
             throw writeFailure;
         }
+    }
+
+    private LockSlot acquireLock(long materialId) {
+        LockSlot slot = locks.compute(materialId, (id, existing) -> {
+            LockSlot target = existing == null ? new LockSlot() : existing;
+            target.references++;
+            return target;
+        });
+        slot.lock.lock();
+        return slot;
+    }
+
+    private void releaseLock(long materialId, LockSlot slot) {
+        try {
+            slot.lock.unlock();
+        } finally {
+            locks.computeIfPresent(materialId, (id, existing) -> {
+                if (existing != slot) {
+                    return existing;
+                }
+                existing.references--;
+                return existing.references <= 0 && !existing.lock.isLocked() ? null : existing;
+            });
+        }
+    }
+
+    private static final class LockSlot {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int references;
     }
 }

@@ -196,6 +196,21 @@ export interface UploadSessionInfo {
   totalParts: number;
 }
 
+export interface UploadInitPayload {
+  fileHash?: string;
+  fileSize?: number;
+}
+
+export interface PresignPartPayload extends UploadInitPayload {
+  partSize?: number;
+}
+
+export interface PresignedUploadPart {
+  url: string;
+  expiresInSeconds: number;
+  partNo: number;
+}
+
 export interface UploadStatus {
   uploadId: string;
   materialId: number;
@@ -217,16 +232,26 @@ export interface ActiveUpload {
 }
 
 export interface HarnessStep {
+  id?: number;
   stepIndex: number;
   role: string;
   status: string;
   durationMs: number;
   errorMessage?: string | null;
+  attempt?: number;
+  tokenUsage?: number | null;
+  modelName?: string | null;
+  fallbackUsed?: boolean;
+  promptSnippet?: string | null;
+  errorType?: string | null;
 }
 
 export interface RunView {
   run: { runId: string; status: string; attempts: number; failedRole?: string | null };
   steps: HarnessStep[];
+  totalTokenUsage?: number;
+  tokenSoftBudget?: number;
+  tokenSoftBudgetExceeded?: boolean;
 }
 
 export interface NoteSummary {
@@ -319,13 +344,30 @@ export interface AssistantReply {
   sessionId: string;
   answer: string;
   citations: AssistantCitation[];
+  tools?: AssistantToolEvent[];
 }
 
-export type AssistantStreamHandlers = { onDelta?: (text: string) => void };
+export interface AssistantToolEvent {
+  callId: string;
+  name: string;
+  status: 'running' | 'completed' | 'failed';
+  summary?: string | null;
+  runId?: string | null;
+  paperId?: number | null;
+  jobId?: string | null;
+  attemptId?: number | null;
+}
+
+export type AssistantStreamHandlers = {
+  onDelta?: (text: string) => void;
+  onTool?: (tool: AssistantToolEvent) => void;
+};
 
 export interface AssistantSessionSummary {
   sessionId: string;
   title: string;
+  runId?: string | null;
+  runTitle?: string | null;
   messageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -336,6 +378,7 @@ export interface AssistantMessageItem {
   role: 'user' | 'assistant';
   content: string;
   citations: AssistantCitation[];
+  tools?: AssistantToolEvent[];
   createdAt: string;
 }
 
@@ -548,6 +591,7 @@ const tokenEvent = 'sujistudy:token-change';
 const loginUrl = '/api/auth/login';
 const llmConfigUrl = '/api/me/llm-config';
 const runsUrl = '/api/harness/runs';
+const assistantUrl = '/api/assistant';
 const previewRefreshUrl = '/api/auth/preview-token';
 
 interface Session {
@@ -1087,11 +1131,11 @@ export function getIlearnImportJob(jobId: string, signal?: AbortSignal) {
   });
 }
 
-export function initUpload(materialId: number, totalParts: number) {
+export function initUpload(materialId: number, totalParts: number, payload: UploadInitPayload = {}) {
   return request<UploadSessionInfo>('/api/uploads/init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ materialId, totalParts }),
+    body: JSON.stringify({ materialId, totalParts, ...payload }),
   });
 }
 
@@ -1102,6 +1146,36 @@ export function uploadPart(uploadId: string, partNo: number, file: Blob) {
     `/api/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}`,
     { method: 'PUT', body },
   );
+}
+
+export function presignUploadPart(
+  uploadId: string,
+  partNo: number,
+  payload: PresignPartPayload = {},
+  signal?: AbortSignal,
+) {
+  return request<PresignedUploadPart>(
+    `/api/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}/presign`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+}
+
+export async function putPresignedPart(url: string, file: Blob, signal?: AbortSignal): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'PUT', body: file, signal });
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    throw new Error('直传分片到 MinIO 失败，请检查网络或 CORS 配置。', { cause });
+  }
+  if (!response.ok) {
+    throw new Error(`直传分片到 MinIO 失败（HTTP ${response.status}）`);
+  }
 }
 
 export function completeUpload(uploadId: string) {
@@ -1160,11 +1234,31 @@ export async function askAssistantStream(
   handlers?: AssistantStreamHandlers,
   signal?: AbortSignal,
 ): Promise<AssistantReply> {
+  return readAssistantStream(`${runsUrl}/${encodeURIComponent(runId)}/assistant/chat/stream`,
+    { sessionId, message }, handlers, signal);
+}
+
+export function streamAssistantChat(
+  runId: string | null,
+  message: string,
+  sessionId?: string,
+  handlers?: AssistantStreamHandlers,
+  signal?: AbortSignal,
+): Promise<AssistantReply> {
+  return readAssistantStream(`${assistantUrl}/chat/stream`, { runId, sessionId, message }, handlers, signal);
+}
+
+async function readAssistantStream(
+  url: string,
+  body: { runId?: string | null; sessionId?: string; message: string },
+  handlers?: AssistantStreamHandlers,
+  signal?: AbortSignal,
+): Promise<AssistantReply> {
   signal?.throwIfAborted();
-  const response = await sendRequest(`${runsUrl}/${encodeURIComponent(runId)}/assistant/chat/stream`, {
+  const response = await sendRequest(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ sessionId, message }),
+    body: JSON.stringify(body),
     signal,
   });
   const interrupted = '回答流意外中断，请重试。';
@@ -1216,22 +1310,35 @@ export async function askAssistantStream(
         dataLines = [];
         if (!data) continue;
         switch (event) {
+          case 'token':
           case 'delta': {
-            const parsed: { text?: unknown } | null = JSON.parse(data);
-            if (typeof parsed?.text !== 'string') throw new ApiError(interrupted, 500);
-            handlers?.onDelta?.(parsed.text);
+            const parsed: { text?: unknown; token?: unknown } | string | null = parseAssistantEvent(data, interrupted);
+            const text = typeof parsed === 'string' ? parsed : parsed?.text ?? parsed?.token;
+            if (typeof text !== 'string') throw new ApiError(interrupted, 500);
+            handlers?.onDelta?.(text);
+            signal?.throwIfAborted();
+            break;
+          }
+          case 'tool_call':
+          case 'tool_result': {
+            const tool: AssistantToolEvent | null = parseAssistantEvent(data, interrupted);
+            if (!isAssistantToolEvent(tool)) throw new ApiError(interrupted, 500);
+            handlers?.onTool?.(tool);
             signal?.throwIfAborted();
             break;
           }
           case 'done': {
-            const reply: AssistantReply | null = JSON.parse(data);
+            const reply: AssistantReply | null = parseAssistantEvent(data, interrupted);
             if (typeof reply?.sessionId !== 'string' || typeof reply.answer !== 'string' || !Array.isArray(reply.citations)) {
+              throw new ApiError(interrupted, 500);
+            }
+            if (reply.tools != null && (!Array.isArray(reply.tools) || !reply.tools.every(isAssistantToolEvent))) {
               throw new ApiError(interrupted, 500);
             }
             return reply;
           }
           case 'error': {
-            const parsed: { error?: unknown } | null = JSON.parse(data);
+            const parsed: { error?: unknown } | null = parseAssistantEvent(data, interrupted);
             throw new ApiError(typeof parsed?.error === 'string' ? parsed.error : interrupted, 500);
           }
         }
@@ -1244,6 +1351,42 @@ export async function askAssistantStream(
     cancelReader();
     reader.releaseLock();
   }
+}
+
+function parseAssistantEvent<T>(data: string, interrupted: string): T {
+  try {
+    return JSON.parse(data);
+  } catch {
+    throw new ApiError(interrupted, 500);
+  }
+}
+
+function isAssistantToolEvent(tool: AssistantToolEvent | null): tool is AssistantToolEvent {
+  return typeof tool?.callId === 'string' && typeof tool.name === 'string'
+    && (tool.status === 'running' || tool.status === 'completed' || tool.status === 'failed');
+}
+
+export function listConversations(signal?: AbortSignal) {
+  return request<AssistantSessionSummary[]>(`${assistantUrl}/sessions`, { signal, cache: 'no-store' });
+}
+
+export function createConversation(runId: string | null, signal?: AbortSignal) {
+  return request<AssistantSessionDetail>(`${assistantUrl}/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId }),
+    signal,
+  });
+}
+
+export function getConversation(sessionId: string, signal?: AbortSignal) {
+  return request<AssistantSessionDetail>(`${assistantUrl}/sessions/${encodeURIComponent(sessionId)}`, {
+    signal, cache: 'no-store',
+  });
+}
+
+export function deleteConversation(sessionId: string, signal?: AbortSignal): Promise<void> {
+  return request<void>(`${assistantUrl}/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', signal });
 }
 
 export function listAssistantSessions(runId: string, signal?: AbortSignal) {
@@ -1303,6 +1446,10 @@ export function getPapers(runId: string, signal?: AbortSignal): Promise<PaperPai
   return request<PaperPair>(`${runsUrl}/${encodeURIComponent(runId)}/papers`, { signal });
 }
 
+export function getPaperPair(runId: string, paperId: number, signal?: AbortSignal): Promise<PaperPair> {
+  return request<PaperPair>(`${runsUrl}/${encodeURIComponent(runId)}/papers/${paperId}`, { signal, cache: 'no-store' });
+}
+
 export function submitAttempt(
   runId: string,
   paperId: number,
@@ -1317,6 +1464,10 @@ export function submitAttempt(
 
 export function getDiagnosis(runId: string, signal?: AbortSignal): Promise<Diagnosis> {
   return request<Diagnosis>(`${runsUrl}/${encodeURIComponent(runId)}/diagnosis`, { signal });
+}
+
+export function getAttemptDiagnosis(runId: string, attemptId: number, signal?: AbortSignal): Promise<Diagnosis> {
+  return request<Diagnosis>(`${runsUrl}/${encodeURIComponent(runId)}/attempts/${attemptId}`, { signal, cache: 'no-store' });
 }
 
 export function listQuestions(materialId: number, signal?: AbortSignal) {

@@ -33,4 +33,39 @@ describe('生成步骤', () => {
     expect(screen.getAllByText('撰写笔记')).toHaveLength(2);
     expect(screen.getByText('生成服务超时')).toBeInTheDocument();
   });
+
+  it('展示重试轮次、Token、模型、降级标记与可折叠脱敏 Prompt 片段', () => {
+    render(<RunProgress busy={false} run={{
+      run: { runId: 'run-id', status: 'RUNNING', attempts: 2 },
+      totalTokenUsage: 1200,
+      tokenSoftBudget: 1000,
+      tokenSoftBudgetExceeded: true,
+      steps: [
+        {
+          id: 1, stepIndex: 0, role: 'PLANNER', status: 'SUCCESS', durationMs: 2000,
+          attempt: 2, tokenUsage: 420, modelName: 'gpt-primary', fallbackUsed: false,
+          promptSnippet: '脱敏后的 Prompt 内容',
+        },
+        {
+          id: 2, stepIndex: 3, role: 'WRITER', status: 'FAILED', durationMs: 3000,
+          attempt: 2, tokenUsage: 780, modelName: 'backup-model', fallbackUsed: true,
+          promptSnippet: '重试后的 Prompt', errorMessage: '上游限流 429', errorType: 'TRANSIENT',
+        },
+      ],
+    }} />);
+
+    expect(screen.getByText(/累计 Token 1200/)).toBeInTheDocument();
+    expect(screen.getByText('超出软预算')).toBeInTheDocument();
+    expect(screen.getAllByText('第 2 次尝试')).toHaveLength(2);
+    expect(screen.getByText('Token 420')).toBeInTheDocument();
+    expect(screen.getByText('Token 780')).toBeInTheDocument();
+    expect(screen.getByText('gpt-primary')).toBeInTheDocument();
+    expect(screen.getByText('backup-model')).toBeInTheDocument();
+    expect(screen.getByText('已降级')).toBeInTheDocument();
+    expect(screen.getByText('瞬时失败')).toBeInTheDocument();
+    const promptSummary = screen.getAllByText('脱敏 Prompt 片段')[0];
+    const details = promptSummary.closest('details')!;
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details).getByText('脱敏后的 Prompt 内容')).toBeInTheDocument();
+  });
 });

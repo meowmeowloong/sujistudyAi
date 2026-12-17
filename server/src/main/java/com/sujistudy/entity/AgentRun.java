@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.time.LocalDateTime;
 
@@ -30,6 +31,16 @@ public class AgentRun {
     private String errorMessage;
     @TableField("token_usage")
     private Integer tokenUsage;
+    @TableField("model_name")
+    private String modelName;
+    @TableField("fallback_used")
+    private Boolean fallbackUsed;
+    @TableField("prompt_snippet")
+    private String promptSnippet;
+    @TableField("error_type")
+    private String errorType;
+    @TableField("state_snapshot_json")
+    private String stateSnapshotJson;
     @TableField("started_at")
     private LocalDateTime startedAt;
     @TableField("finished_at")
@@ -117,6 +128,47 @@ public class AgentRun {
 
     public void setTokenUsage(Integer tokenUsage) {
         this.tokenUsage = tokenUsage;
+    }
+
+    public String getModelName() {
+        return modelName;
+    }
+
+    public void setModelName(String modelName) {
+        this.modelName = modelName;
+    }
+
+    public Boolean getFallbackUsed() {
+        return fallbackUsed;
+    }
+
+    public void setFallbackUsed(Boolean fallbackUsed) {
+        this.fallbackUsed = fallbackUsed;
+    }
+
+    public String getPromptSnippet() {
+        return promptSnippet;
+    }
+
+    public void setPromptSnippet(String promptSnippet) {
+        this.promptSnippet = promptSnippet;
+    }
+
+    public String getErrorType() {
+        return errorType;
+    }
+
+    public void setErrorType(String errorType) {
+        this.errorType = errorType;
+    }
+
+    @JsonIgnore
+    public String getStateSnapshotJson() {
+        return stateSnapshotJson;
+    }
+
+    public void setStateSnapshotJson(String stateSnapshotJson) {
+        this.stateSnapshotJson = stateSnapshotJson;
     }
 
     public LocalDateTime getStartedAt() {

@@ -93,6 +93,13 @@ public class HarnessController {
         return paperService.latest(runId);
     }
 
+    @GetMapping("/runs/{runId}/papers/{paperId}")
+    public PaperService.PaperPair getPaper(@PathVariable("runId") String runId,
+                                          @PathVariable("paperId") Long paperId) {
+        var run = orchestrator.requireOwnedRun(runId, UserContext.require());
+        return paperService.get(run.getRunId(), paperId);
+    }
+
     @PostMapping("/runs/{runId}/papers/jobs")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public PaperGenerationJobService.StartResult startPaperGeneration(@PathVariable("runId") String runId,

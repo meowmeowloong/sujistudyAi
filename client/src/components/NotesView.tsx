@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ClipboardList, GitCompareArrows, Link2, ListTree, MessageCircle, NotebookPen, Search, TableProperties } from 'lucide-react';
 import { ApiError, supplementPoint } from '../api';
 import type { PackContrastEvidence, PackEvidence, PackPoint, PackQuickRef, PackView, SupplementMode } from '../api';
+import type { PaperTarget } from '../lib/assistantLinks';
 import { evTypeLabel, groupBy, materialIcon, readableLocator, requestFailure } from '../lib/formatters';
 import MockPapers from './MockPapers';
 import PointSupplements from './PointSupplements';
@@ -32,6 +33,7 @@ interface NotesViewProps {
   active: boolean;
   preview: PackEvidence | null;
   citation: { pointId: number } | null;
+  paperTarget?: PaperTarget | null;
   onPreview: (evidence: PackEvidence, pointName?: string, title?: string | null) => void;
   onAsk: (message: string) => void;
   onOpenSettings: () => void;
@@ -102,7 +104,7 @@ function EvidenceTab({ points, preview, onPreview }: Pick<NotesViewProps, 'previ
   </section>);
 }
 
-function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSettings, onQuotaChanged }: NotesViewProps) {
+function PackNotes({ pack, active, preview, citation, paperTarget, onPreview, onAsk, onOpenSettings, onQuotaChanged }: NotesViewProps) {
   const [tab, setTab] = useState<Tab>('notes');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [keyword, setKeyword] = useState('');
@@ -110,6 +112,7 @@ function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSe
   const [supplementActivity, setSupplementActivity] = useState<Record<number, SupplementActivity | undefined>>({});
   const supplementRequests = useRef(new Map<number, AbortController>());
   const handledCitation = useRef<NotesViewProps['citation']>(null);
+  const handledPaper = useRef<PaperTarget | null>(null);
   const toast = useToast();
   const viewId = useId();
   const runId = pack.pack.runId;
@@ -153,6 +156,17 @@ function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSe
     focusReadingTarget(`point-card-${jumpPointId}`);
     setJumpPointId(null);
   }, [active, jumpPointId, tab]);
+
+  useLayoutEffect(() => {
+    if (!active || handledPaper.current === (paperTarget ?? null)) return;
+    if (paperTarget) setTab('mock');
+    else if (!citation) setTab('notes');
+    handledPaper.current = paperTarget ?? null;
+  }, [active, citation, paperTarget]);
+
+  useLayoutEffect(() => {
+    if (active && tab === 'mock' && paperTarget) focusReadingTarget(`${viewId}-mock`);
+  }, [active, paperTarget, tab, viewId]);
 
   async function generateSupplement(pointId: number, mode: SupplementMode) {
     const requests = supplementRequests.current;
@@ -288,7 +302,8 @@ function PackNotes({ pack, active, preview, citation, onPreview, onAsk, onOpenSe
         </section>;
       }) : <p className="muted">暂无易错辨析。</p>)}
     </div>
-    <MockPapers id={`${viewId}-mock`} runId={runId} active={active && tab === 'mock'}
+    <MockPapers key={paperTarget ? `${paperTarget.paperId}:${paperTarget.attemptId}:${paperTarget.jobId}` : 'latest'}
+      id={`${viewId}-mock`} runId={runId} active={active && tab === 'mock'} target={paperTarget}
       onOpenSettings={onOpenSettings} onGenerationSettled={onQuotaChanged} />
   </section>;
 }

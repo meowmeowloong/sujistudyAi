@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FocusEvent, MouseEvent } from 'react';
-import { BookOpen, LibraryBig, LogOut, PanelLeft, Settings2, Shield } from 'lucide-react';
+import { BookOpen, LibraryBig, LogOut, MessageCircle, PanelLeft, Plus, Settings2, Shield } from 'lucide-react';
+import type { AssistantSessionSummary } from '../api';
+import { assistantPath, followLink } from '../lib/assistantLinks';
 
-export type RailView = 'materials' | 'notes';
+export type RailView = 'materials' | 'notes' | 'assistant';
 
 type Props = {
   view: RailView;
@@ -13,6 +15,14 @@ type Props = {
   adminOpen?: boolean;
   onToggleAdmin?: () => void;
   keepOpen?: boolean;
+  assistant?: {
+    sessions: AssistantSessionSummary[];
+    activeId: string | null;
+    loading: boolean;
+    creating: boolean;
+    onSelect: (sessionId: string, anchor: HTMLAnchorElement) => void;
+    onNew: (trigger: HTMLButtonElement) => void;
+  };
   onOpenSettings: (event: MouseEvent<HTMLButtonElement>) => void;
   onLogout: () => void;
 };
@@ -20,12 +30,13 @@ type Props = {
 const clickToOpen = '(max-width: 1100px), (any-hover: none)';
 
 export default function FloatingRail({ view, onSelectView, materialCount, noteCount, isAdmin, adminOpen,
-  onToggleAdmin, keepOpen, onOpenSettings, onLogout }: Props) {
+  onToggleAdmin, keepOpen, assistant, onOpenSettings, onLogout }: Props) {
   const id = useId();
   const rail = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<number | null>(null);
   const [mode, setMode] = useState<'closed' | 'open' | 'pinned'>('closed');
+  const [assistantExpanded, setAssistantExpanded] = useState(false);
   const open = mode !== 'closed' || !!keepOpen;
   const pinned = mode === 'pinned';
 
@@ -112,6 +123,37 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
       <span className="rail-label">复习笔记</span>
       {noteCount !== undefined && <span id={`${id}-notes`} className="rail-count">{noteCount}</span>}
     </button>
+    {assistant && <>
+      <button type="button" aria-label="AI 助手" title="AI 助手" aria-controls={`${id}-assistant`}
+        aria-expanded={open && assistantExpanded} aria-current={!adminOpen && view === 'assistant' ? 'page' : undefined}
+        onClick={() => {
+          expand();
+          setAssistantExpanded(!assistantExpanded);
+          if (!assistantExpanded) onSelectView('assistant');
+        }}>
+        <MessageCircle size={18} aria-hidden="true" />
+        <span className="rail-label">AI 助手</span>
+      </button>
+      <div id={`${id}-assistant`} className="rail-assistant" hidden={!open || !assistantExpanded}>
+        <button type="button" className="rail-new-session" disabled={assistant.creating}
+          onClick={(event) => assistant.onNew(event.currentTarget)}>
+          <Plus size={15} aria-hidden="true" />新建会话
+        </button>
+        {assistant.loading && <p className="muted" role="status">正在读取会话…</p>}
+        {assistant.sessions.length > 0 && <ul className="rail-sessions" aria-label="最近会话">
+          {assistant.sessions.map(({ sessionId, title, runId, runTitle }) => <li key={sessionId}>
+            <a href={assistantPath(sessionId)} aria-current={assistant.activeId === sessionId ? 'true' : undefined}
+              onClick={(event) => {
+                const anchor = event.currentTarget;
+                followLink(event, () => assistant.onSelect(sessionId, anchor));
+              }}>
+              <span>{title}</span>
+              <small>{runId ? runTitle || '复习笔记' : '通用助手'}</small>
+            </a>
+          </li>)}
+        </ul>}
+      </div>
+    </>}
     {isAdmin && <button type="button" title="管理后台" aria-label="管理后台（侧栏）" aria-pressed={!!adminOpen}
       aria-current={adminOpen ? 'page' : undefined} onClick={onToggleAdmin}>
       <Shield size={18} aria-hidden="true" />

@@ -22,6 +22,7 @@ import io.minio.messages.Item;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -35,6 +36,7 @@ import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
@@ -46,11 +48,44 @@ public class MinioStorageProvider implements StorageProvider {
     private static final Pattern PART_NUMBER = Pattern.compile("[1-9][0-9]{0,9}");
 
     private final MinioClient client;
+    private final MinioClient presignClient;
     private final String bucket;
+    private final boolean presignEnabled;
+
+    @Autowired
+    public MinioStorageProvider(MinioClient client, @Value("${SUJISTUDY_MINIO_BUCKET}") String bucket,
+                                @Value("${SUJISTUDY_UPLOAD_PRESIGN_ENABLED:true}") boolean presignEnabled,
+                                @Value("${SUJISTUDY_MINIO_ACCESS_KEY:}") String accessKey,
+                                @Value("${SUJISTUDY_MINIO_SECRET_KEY:}") String secretKey,
+                                @Value("${SUJISTUDY_MINIO_PUBLIC_ENDPOINT:}") String publicEndpoint) {
+        this(client, bucket, presignEnabled, buildPresignClient(client, publicEndpoint, accessKey, secretKey));
+    }
 
     public MinioStorageProvider(MinioClient client, @Value("${SUJISTUDY_MINIO_BUCKET}") String bucket) {
+        this(client, bucket, true, client);
+    }
+
+    private MinioStorageProvider(MinioClient client, String bucket, boolean presignEnabled, MinioClient presignClient) {
         this.client = client;
         this.bucket = bucket;
+        this.presignEnabled = presignEnabled;
+        this.presignClient = presignClient;
+    }
+
+    private static MinioClient buildPresignClient(MinioClient baseClient, String publicEndpoint,
+                                                  String accessKey, String secretKey) {
+        if (publicEndpoint == null || publicEndpoint.isBlank()) {
+            return baseClient;
+        }
+        if (accessKey == null || accessKey.isBlank() || secretKey == null || secretKey.isBlank()) {
+            throw new IllegalStateException("配置 SUJISTUDY_MINIO_PUBLIC_ENDPOINT 时必须同时配置 MinIO 访问凭据");
+        }
+        return MinioClient.builder()
+                .endpoint(publicEndpoint.trim())
+                // 公网反代域名固定使用 MinIO 默认区域，避免签发前访问公网查询桶区域。
+                .region("us-east-1")
+                .credentials(accessKey, secretKey)
+                .build();
     }
 
     @PostConstruct
@@ -296,6 +331,25 @@ public class MinioStorageProvider implements StorageProvider {
                     .build());
         } catch (MinioException | IOException | GeneralSecurityException exception) {
             throw new IllegalStateException("生成 MinIO 预签名地址失败", exception);
+        }
+    }
+
+    @Override
+    public Optional<String> presignPartUrl(String uploadId, int partNo, Duration expiry) {
+        if (!presignEnabled || uploadId == null || uploadId.isBlank() || partNo <= 0) {
+            return Optional.empty();
+        }
+        long seconds = expiry == null ? 300L : expiry.getSeconds();
+        int boundedSeconds = (int) Math.max(1L, Math.min(seconds, 604800L));
+        try {
+            return Optional.of(presignClient.getPresignedObjectUrl(GetPresignedObjectUrlArgs.builder()
+                    .method(Method.PUT)
+                    .bucket(bucket)
+                    .object(partKey(uploadId, partNo))
+                    .expiry(boundedSeconds)
+                    .build()));
+        } catch (MinioException | IOException | GeneralSecurityException exception) {
+            throw new IllegalStateException("生成 MinIO 分片预签名地址失败", exception);
         }
     }
 

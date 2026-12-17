@@ -1,0 +1,53 @@
+# 速吉学习（sujistudy）MinIO 预签名分片直传 Nginx 反向代理示例
+# 后端需要同步配置：
+#   SUJISTUDY_UPLOAD_PRESIGN_ENABLED=true
+#   SUJISTUDY_MINIO_PUBLIC_ENDPOINT=https://files.example.com
+# 浏览器拿到的预签名地址按 SUJISTUDY_MINIO_PUBLIC_ENDPOINT 的主机与端口签名。
+# 下面的 server_name 与 proxy_set_header Host 必须和该地址逐字一致，否则 MinIO 校验 SigV4 签名失败。
+
+server {
+    listen 80;
+    server_name files.example.com;
+    # 线上启用 HTTPS 时改为 443 ssl 并配置证书路径。
+
+    # 5MB 分片上传预留余量；可按实际分片大小调整。
+    client_max_body_size 64m;
+
+    # 浏览器从站点跨域直传 MinIO 时允许的 Origin，按实际前端域名填写。
+    # 同源反代（前端与 files.example.com 同域）时可删除 CORS 响应头。
+    set $cors_origin "https://sujistudy.example.com";
+
+    add_header Access-Control-Allow-Origin $cors_origin always;
+    add_header Access-Control-Allow-Methods "PUT, OPTIONS" always;
+    add_header Access-Control-Allow-Headers "Content-Type, Range" always;
+    add_header Access-Control-Expose-Headers "ETag" always;
+    add_header Access-Control-Max-Age 600 always;
+
+    # 浏览器跨域 PUT 预检直接返回，避免转发到 MinIO。
+    if ($request_method = OPTIONS) {
+        return 204;
+    }
+
+    location / {
+        # 不带路径前缀，保留 /<bucket>/uploads/<uploadId>/part-<n> 原始路径。
+        proxy_pass http://127.0.0.1:9000;
+        proxy_http_version 1.1;
+
+        # Host 透传为浏览器访问的公网主机（含端口），与预签名时的 Host 保持一致。
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        # 分片请求可能携带浏览器 API 凭证，直传通道无需透传。
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_redirect off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}

@@ -6,6 +6,7 @@ import com.sujistudy.assistant.AssistantService.StreamObserver;
 import com.sujistudy.assistant.AssistantView;
 import com.sujistudy.assistant.AssistantView.AssistantSessionDetail;
 import com.sujistudy.assistant.AssistantView.AssistantSessionSummary;
+import com.sujistudy.assistant.AssistantView.ToolEvent;
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.service.OperationGuardService;
@@ -25,7 +26,7 @@ import org.springframework.web.bind.annotation.InitBinder;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -38,10 +39,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 @RestController
-@RequestMapping("/api/harness/runs/{runId}/assistant")
 public class AssistantController {
+    private static final String RUN_ASSISTANT = "/api/harness/runs/{runId}/assistant";
+    private static final String ASSISTANT = "/api/assistant";
     private static final String INVALID_SESSION_ID = "会话编号格式不正确。";
     private static final long STREAM_TIMEOUT_MS = OperationGuardService.ASSISTANT_STREAM_TIMEOUT.toMillis();
     private final AssistantService assistant;
@@ -57,21 +60,33 @@ public class AssistantController {
         this.guard = guard;
     }
 
-    @PostMapping("/chat")
+    @PostMapping(RUN_ASSISTANT + "/chat")
     public AssistantView chat(@PathVariable("runId") String runId, @RequestBody ChatRequest request) {
         Long userId = UserContext.require();
         guard.requireAssistantRequest(userId);
         return assistant.chat(runId, userId, request.sessionId(), request.message());
     }
 
-    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping(value = RUN_ASSISTANT + "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> chatStream(@PathVariable("runId") String runId, @RequestBody ChatRequest request) {
         Long userId = UserContext.require();
+        return startStream(userId,
+                stream -> assistant.chatStream(runId, userId, request.sessionId(), request.message(), stream));
+    }
+
+    @PostMapping(value = ASSISTANT + "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> chatSessionStream(@RequestBody SessionChatRequest request) {
+        Long userId = UserContext.require();
+        return startStream(userId, stream ->
+                assistant.chatSessionStream(request.runId(), userId, request.sessionId(), request.message(), stream));
+    }
+
+    private ResponseEntity<SseEmitter> startStream(Long userId, Function<SseStream, StreamHandle> start) {
         guard.requireAssistantRequest(userId);
         var emitter = new SseEmitter(STREAM_TIMEOUT_MS);
         var stream = new SseStream(emitter, guard.acquireAssistantStream(userId));
         try {
-            stream.attach(assistant.chatStream(runId, userId, request.sessionId(), request.message(), stream));
+            stream.attach(start.apply(stream));
         } catch (RuntimeException | Error exception) {
             stream.close();
             throw exception;
@@ -80,20 +95,28 @@ public class AssistantController {
                 .header("X-Accel-Buffering", "no").body(emitter);
     }
 
-    @GetMapping("/sessions")
-    public List<AssistantSessionSummary> listSessions(@PathVariable("runId") String runId) {
-        return assistant.listSessions(runId, UserContext.require());
+    @GetMapping({RUN_ASSISTANT + "/sessions", ASSISTANT + "/sessions"})
+    public List<AssistantSessionSummary> listSessions(@PathVariable(value = "runId", required = false) String boundRunId,
+                                                       @RequestParam(value = "runId", required = false) String runId) {
+        return assistant.listSessions(boundRunId == null ? runId : boundRunId, UserContext.require());
     }
 
-    @GetMapping("/sessions/{sessionId}")
-    public AssistantSessionDetail getSession(@PathVariable("runId") String runId,
+    @PostMapping(ASSISTANT + "/sessions")
+    @ResponseStatus(HttpStatus.CREATED)
+    public AssistantSessionDetail createSession(@RequestBody(required = false) CreateSessionRequest request) {
+        return assistant.createSession(request == null ? null : request.runId(), UserContext.require());
+    }
+
+    @GetMapping({RUN_ASSISTANT + "/sessions/{sessionId}", ASSISTANT + "/sessions/{sessionId}"})
+    public AssistantSessionDetail getSession(@PathVariable(value = "runId", required = false) String runId,
                                              @PathVariable("sessionId") UUID sessionId) {
         return assistant.getSession(runId, UserContext.require(), sessionId);
     }
 
-    @DeleteMapping("/sessions/{sessionId}")
+    @DeleteMapping({RUN_ASSISTANT + "/sessions/{sessionId}", ASSISTANT + "/sessions/{sessionId}"})
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteSession(@PathVariable("runId") String runId, @PathVariable("sessionId") UUID sessionId) {
+    public void deleteSession(@PathVariable(value = "runId", required = false) String runId,
+                              @PathVariable("sessionId") UUID sessionId) {
         assistant.deleteSession(runId, UserContext.require(), sessionId);
     }
 
@@ -181,6 +204,16 @@ public class AssistantController {
         }
 
         @Override
+        public void onToolCall(ToolEvent event) {
+            send("tool_call", event, false);
+        }
+
+        @Override
+        public void onToolResult(ToolEvent event) {
+            send("tool_result", event, false);
+        }
+
+        @Override
         public void onDone(AssistantView reply) {
             send("done", reply, true);
         }
@@ -228,5 +261,11 @@ public class AssistantController {
     }
 
     public record ChatRequest(UUID sessionId, String message) {
+    }
+
+    public record SessionChatRequest(String runId, UUID sessionId, String message) {
+    }
+
+    public record CreateSessionRequest(String runId) {
     }
 }

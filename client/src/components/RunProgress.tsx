@@ -23,7 +23,8 @@ const stepStatuses = {
   UNREPORTED: { label: '未记录', className: 'pending', icon: Circle },
 };
 
-type DisplayStep = Pick<HarnessStep, 'role' | 'status' | 'errorMessage'> & { key: string; durationMs?: number };
+type DisplayStep = Pick<HarnessStep, 'role' | 'status' | 'errorMessage' | 'attempt' | 'tokenUsage'
+  | 'modelName' | 'fallbackUsed' | 'promptSnippet' | 'errorType'> & { key: string; durationMs?: number };
 
 export default function RunProgress({ run, busy }: { run: RunView | null; busy: boolean }) {
   const id = useId();
@@ -37,7 +38,10 @@ export default function RunProgress({ run, busy }: { run: RunView | null; busy: 
   const failedRole = status === 'FAILED' && !observed.some((step) => step.status === 'FAILED')
     ? run?.run.failedRole : null;
   const represented = new Set(observed.map(({ role }) => role));
-  const rows: DisplayStep[] = observed.map((step) => ({ ...step, key: `step-${step.stepIndex}` }));
+  const rows: DisplayStep[] = observed.map((step, index) => ({
+    ...step,
+    key: `step-${step.stepIndex}-${step.id ?? index}`,
+  }));
   if (activeRole) {
     rows.push({ role: activeRole, status: 'RUNNING', key: 'active' });
     represented.add(activeRole);
@@ -57,6 +61,11 @@ export default function RunProgress({ run, busy }: { run: RunView | null; busy: 
   return <section className="pipeline" aria-labelledby={id}>
     <div className="pipeline-heading">
       <h3 id={id}><ListChecks aria-hidden="true" />生成步骤</h3>
+      {typeof run?.totalTokenUsage === 'number' && <span className="pipeline-trace-total">
+        累计 Token {run.totalTokenUsage}
+        {typeof run.tokenSoftBudget === 'number' && ` / 软预算 ${run.tokenSoftBudget}`}
+        {run.tokenSoftBudgetExceeded && <em className="pipeline-chip budget">超出软预算</em>}
+      </span>}
       <span className="pipeline-status" role="status">{status ? runLabels[status] ?? status : '正在获取生成状态…'}</span>
     </div>
     <progress aria-label="生成进度" aria-valuetext={`${completed} ／ ${phaseRoles.length} 个阶段完成`}
@@ -70,7 +79,21 @@ export default function RunProgress({ run, busy }: { run: RunView | null; busy: 
           <div className="pipeline-step-content">
             <strong>{phaseLabels[step.role] ?? step.role}</strong>
             <span className="muted">{label}</span>
+            {typeof step.attempt === 'number' && step.attempt > 0 &&
+              <span className="pipeline-chip">第 {step.attempt} 次尝试</span>}
+            {typeof step.tokenUsage === 'number' &&
+              <span className="pipeline-chip">Token {step.tokenUsage}</span>}
+            {step.modelName && <span className="pipeline-chip model">{step.modelName}</span>}
+            {step.fallbackUsed && <span className="pipeline-chip fallback">已降级</span>}
+            {step.errorType === 'TRANSIENT' &&
+              <span className="pipeline-chip error-type">瞬时失败</span>}
+            {step.errorType === 'DETERMINISTIC' &&
+              <span className="pipeline-chip error-type">确定性失败</span>}
             {step.errorMessage && <p className="error">{step.errorMessage}</p>}
+            {step.promptSnippet && <details className="pipeline-prompt">
+              <summary>脱敏 Prompt 片段</summary>
+              <pre>{step.promptSnippet}</pre>
+            </details>}
           </div>
           {typeof step.durationMs === 'number' &&
             <span className="pipeline-duration muted">{(step.durationMs / 1000).toFixed(2)} 秒</span>}

@@ -3,7 +3,9 @@ package com.sujistudy.harness;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.auth.UserContext;
 import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.llm.LlmTraceCollector;
 import com.sujistudy.service.EvidenceValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +19,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Component
@@ -49,8 +56,37 @@ public class ExaminerAgent implements HarnessAgent {
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public String execute(HarnessContext ctx) {
+        Long userId = UserContext.current();
+        boolean ownKeyRequired = UserContext.requiresOwnKey();
+        LlmTraceCollector trace = LlmTraceCollector.current();
+        ExecutorService executor = Executors.newFixedThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "examiner-agent");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            CompletableFuture<List<Contrast>> contrastsFuture = CompletableFuture.supplyAsync(
+                    () -> withPropagatedContext(userId, ownKeyRequired, trace, () -> buildContrasts(ctx)), executor);
+            CompletableFuture<List<QuickRefBuilder.Candidate>> quickRefsFuture = CompletableFuture.supplyAsync(
+                    () -> withPropagatedContext(userId, ownKeyRequired, trace,
+                            () -> selectQuickRefs(quickRefBuilder.candidates(ctx.materialIds()))), executor);
+            List<Contrast> contrasts = join(contrastsFuture);
+            List<QuickRefBuilder.Candidate> quickRefs = join(quickRefsFuture);
+            ctx.putState("contrasts", contrasts);
+            ctx.putState("quickRefs", quickRefs);
+            try {
+                return objectMapper.writeValueAsString(contrasts);
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("Failed to serialize contrasts", e);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Contrast> buildContrasts(HarnessContext ctx) {
         List<Map<String, Object>> aligned = (List<Map<String, Object>>) ctx.getState("aligned");
         List<Contrast> contrasts = new ArrayList<>();
         if (aligned != null && aligned.size() >= 2) {
@@ -76,13 +112,33 @@ public class ExaminerAgent implements HarnessAgent {
                 LOGGER.info("兜底补足后共 {} 组", contrasts.size());
             }
         }
-        ctx.putState("contrasts", contrasts);
-        ctx.putState("quickRefs", selectQuickRefs(quickRefBuilder.candidates(ctx.materialIds())));
+        return contrasts;
+    }
 
+    private static <T> T withPropagatedContext(Long userId, boolean ownKeyRequired, LlmTraceCollector trace,
+                                               Supplier<T> action) {
+        UserContext.set(userId, ownKeyRequired);
+        LlmTraceCollector.set(trace);
         try {
-            return objectMapper.writeValueAsString(contrasts);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize contrasts", e);
+            return action.get();
+        } finally {
+            UserContext.clear();
+            LlmTraceCollector.clear();
+        }
+    }
+
+    private static <T> T join(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(cause);
         }
     }
 

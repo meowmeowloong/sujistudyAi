@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.assistant.AssistantView.AssistantMessageItem;
 import com.sujistudy.assistant.AssistantView.AssistantSessionSummary;
+import com.sujistudy.assistant.AssistantView.ToolEvent;
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.AssistantMessage;
 import com.sujistudy.entity.AssistantSession;
@@ -30,7 +31,16 @@ import com.sujistudy.rag.Chunk.Locator;
 import com.sujistudy.rag.ChunkRetriever;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.service.HarnessOrchestrator;
+import com.sujistudy.service.QuotaExhaustedException;
+import com.sujistudy.service.QuotaService;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.exception.InvalidRequestException;
 import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.PartialResponse;
 import dev.langchain4j.model.chat.response.PartialResponseContext;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
@@ -56,17 +66,23 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -74,6 +90,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class AssistantServiceTest {
@@ -89,6 +106,8 @@ class AssistantServiceTest {
             {"answer":"发送方发起握手。","citations":[{"pointId":11,"evidenceId":21}]}
             """;
     private static final String STREAM_CITATIONS = "<<<CITATIONS>>>\n[{\"pointId\":11,\"evidenceId\":21}]";
+    private static final String GENERATE = "generate_mock_paper";
+    private static final String TOOL_ARGUMENTS = "{\"description\":\"fixture argument\"}";
 
     private final HarnessOrchestrator orchestrator = mock(HarnessOrchestrator.class);
     private final PackMapper packs = mock(PackMapper.class);
@@ -101,6 +120,8 @@ class AssistantServiceTest {
     private final AssistantSessionMapper sessions = mock(AssistantSessionMapper.class);
     private final AssistantMessageMapper storedMessages = mock(AssistantMessageMapper.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+    private final AssistantTools tools = mock(AssistantTools.class);
+    private final QuotaService quota = mock(QuotaService.class);
     @SuppressWarnings("unchecked")
     private final ListOperations<String, String> messages = mock(ListOperations.class);
     private final ObjectMapper json = new ObjectMapper();
@@ -110,13 +131,15 @@ class AssistantServiceTest {
     private final StreamingHandle upstreamHandle = mock(StreamingHandle.class);
     private final AssistantService.StreamObserver observer = mock(AssistantService.StreamObserver.class);
     private final AssistantService streamingService = new AssistantService(orchestrator, packs, points, evidence,
-            new LlmSupport(modelFactory), redis, json, knowledge, retriever, false, sessions, storedMessages, transactions);
+            new LlmSupport(modelFactory), redis, json, knowledge, retriever, false, sessions, storedMessages,
+            transactions, tools, quota);
 
     @BeforeAll
     static void initializeMapping() {
         var mapper = new MapperBuilderAssistant(new MybatisConfiguration(), "assistant-test");
         TableInfoHelper.initTableInfo(mapper, AssistantSession.class);
         TableInfoHelper.initTableInfo(mapper, AssistantMessage.class);
+        TableInfoHelper.initTableInfo(mapper, Pack.class);
     }
 
     @BeforeEach
@@ -292,6 +315,351 @@ class AssistantServiceTest {
 
     private void partial(StreamingChatResponseHandler handler, String text) {
         handler.onPartialResponse(new PartialResponse(text), new PartialResponseContext(upstreamHandle));
+    }
+
+    @Test
+    void usesAnOwnedNotesListAndSavesAnUnboundReplyWithoutCitations() throws Exception {
+        var session = session(null, USER_ID, 0);
+        session.setTitle("新对话");
+        when(sessions.selectById(SESSION_ID.toString())).thenReturn(session);
+        when(sessions.selectOne(any())).thenReturn(session);
+        Pack note = new Pack();
+        note.setRunId(RUN_ID);
+        note.setTitle("TCP/IP 复习笔记");
+        when(packs.selectList(any())).thenReturn(List.of(note));
+
+        streamingService.chatSessionStream(null, USER_ID, SESSION_ID, "请解释握手。", observer);
+
+        var prompt = ArgumentCaptor.forClass(String.class);
+        var callback = ArgumentCaptor.forClass(StreamingChatResponseHandler.class);
+        verify(streamingModel).chat(prompt.capture(), callback.capture());
+        JsonNode details = inputFrom(prompt.getValue());
+        assertThat(details.at("/recentNotes/0/runId").asText()).isEqualTo(RUN_ID);
+        assertThat(details.at("/recentNotes/0/title").asText()).isEqualTo(note.getTitle());
+        verify(packs).selectList(argThat(query -> query.getSqlSegment().contains(
+                "SELECT run_id FROM harness_run WHERE user_id =") && query.getSqlSegment().endsWith("LIMIT 5")));
+        verify(quota).admit(USER_ID);
+        verifyNoInteractions(orchestrator, points, evidence, redis);
+
+        partial(callback.getValue(), "握手用于建立连接。\n" + STREAM_CITATIONS);
+        callback.getValue().onCompleteResponse(null);
+
+        verify(observer).onDone(new AssistantView(SESSION_ID, "握手用于建立连接。", List.of()));
+        assertThat(session.getTitle()).isEqualTo("请解释握手。");
+        assertThat(session.getMessageCount()).isEqualTo(2);
+    }
+
+    @Test
+    void infersTheOwnedBoundRunAndResolvesTheModelWithTheQuotaKeyRequirement() {
+        when(sessions.selectById(SESSION_ID.toString())).thenReturn(session(RUN_ID, USER_ID, 2));
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(0, true));
+        when(modelFactory.currentStreaming()).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+            return streamingModel;
+        });
+
+        UserContext.set(USER_ID);
+        try {
+            streamingService.chatSessionStream(null, USER_ID, SESSION_ID, TITLE, observer);
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isFalse();
+        } finally {
+            UserContext.clear();
+        }
+
+        var order = inOrder(orchestrator, quota, packs, modelFactory);
+        order.verify(orchestrator).requireOwnedRun(RUN_ID, USER_ID);
+        order.verify(quota).admit(USER_ID);
+        order.verify(packs).selectOne(any());
+        order.verify(modelFactory).currentStreaming();
+    }
+
+    @Test
+    void rejectsWrongSessionOwnerOrBindingAndDoesNotCreateAnUnknownSession() {
+        when(sessions.selectById(SESSION_ID.toString())).thenReturn(session(RUN_ID, 8L, 2))
+                .thenReturn(session(RUN_ID, USER_ID, 2)).thenReturn(null);
+
+        assertThatThrownBy(() -> streamingService.chatSessionStream(null, USER_ID, SESSION_ID, TITLE, observer))
+                .isInstanceOf(MaterialNotFoundException.class);
+        assertThatThrownBy(() -> streamingService.chatSessionStream("another-run", USER_ID, SESSION_ID, TITLE, observer))
+                .isInstanceOf(MaterialNotFoundException.class);
+        assertThatThrownBy(() -> streamingService.chatSessionStream(null, USER_ID, SESSION_ID, TITLE, observer))
+                .isInstanceOf(MaterialNotFoundException.class);
+
+        verifyNoInteractions(orchestrator, quota, packs, modelFactory, streamingModel, observer, redis);
+    }
+
+    @Test
+    void stopsTheNewChatBeforeRetrievalOrModelWorkWhenQuotaIsExhausted() {
+        when(quota.admit(USER_ID)).thenThrow(new QuotaExhaustedException());
+
+        assertThatThrownBy(() -> streamingService.chatSessionStream(null, USER_ID, null, TITLE, observer))
+                .isInstanceOf(QuotaExhaustedException.class);
+
+        verify(quota).admit(USER_ID);
+        verifyNoInteractions(packs, retriever, modelFactory, streamingModel, observer, storedMessages, transactions);
+    }
+
+    @Test
+    void synchronousChatPropagatesQuotaRejectionWithoutCallingTheModelOrWritingATurn() {
+        var rejection = new QuotaExhaustedException();
+        when(quota.admit(USER_ID)).thenThrow(rejection);
+
+        QuotaExhaustedException failure =
+                assertThrows(QuotaExhaustedException.class, () -> service.chat(RUN_ID, USER_ID, null, TITLE));
+        assertSame(rejection, failure);
+
+        verify(quota).admit(USER_ID);
+        verifyNoInteractions(llm, packs, points, evidence, knowledge, retriever, storedMessages, transactions, redis);
+    }
+
+    @Test
+    void admitsDailyQuotaAndPropagatesOwnKeyContextForSynchronousChat() throws Exception {
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(3, true));
+        when(llm.complete(anyString())).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+            return REPLY;
+        });
+        UserContext.set(USER_ID);
+        try {
+            var result = service.chat(RUN_ID, USER_ID, null, TITLE);
+            assertThat(result.answer()).isEqualTo("发送方发起握手。");
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isFalse();
+        } finally {
+            UserContext.clear();
+        }
+
+        verify(quota).admit(USER_ID);
+        verifyNoMoreInteractions(quota);
+    }
+
+    @Test
+    void admitsDailyQuotaForStreamingChatAndRejectsExhaustionBeforePackRetrieval() {
+        when(quota.admit(USER_ID)).thenThrow(new QuotaExhaustedException());
+
+        assertThatThrownBy(() -> streamingService.chatStream(RUN_ID, USER_ID, null, TITLE, observer))
+                .isInstanceOf(QuotaExhaustedException.class);
+
+        verify(quota).admit(USER_ID);
+        verifyNoInteractions(packs, points, evidence, knowledge, modelFactory, streamingModel, observer);
+    }
+
+    @Test
+    void usesOwnKeyAdmissionFromSharedQuotaForStreamingChat() {
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(2, true));
+        when(modelFactory.currentStreaming()).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+            return streamingModel;
+        });
+        UserContext.set(USER_ID);
+        try {
+            streamingService.chatStream(RUN_ID, USER_ID, null, TITLE, observer);
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isFalse();
+        } finally {
+            UserContext.clear();
+        }
+
+        verify(quota).admit(USER_ID);
+        verify(modelFactory).currentStreaming();
+    }
+
+    @Test
+    void skipsQuotaAdmissionForSystemCallsWithoutUserId() throws Exception {
+        when(knowledge.getKnowledge(null)).thenReturn(KnowledgeView.empty());
+
+        service.chat(RUN_ID, null, null, TITLE);
+
+        verifyNoInteractions(quota);
+        verify(llm).complete(anyString());
+    }
+
+    @Test
+    void executesTheNativeToolWithRequestIdentityAndStoresItsResultBeforeStreamingTheAnswer() throws Exception {
+        var rows = storedToolTurn();
+        enableGenerateTool();
+        UserContext.set(USER_ID, true);
+        try {
+            streamingService.chatStream(RUN_ID, USER_ID, null, TITLE, observer);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+        } finally {
+            UserContext.clear();
+        }
+        var initial = nativeHandler(1);
+        when(tools.execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), eq(RUN_ID))).thenAnswer(invocation -> {
+            assertThat(UserContext.current()).isEqualTo(USER_ID);
+            assertThat(UserContext.requiresOwnKey()).isTrue();
+            assertThat(json.readTree(rows.get(1).getToolsJson()).at("/0/status").asText()).isEqualTo("running");
+            return generated(invocation.getArgument(0));
+        });
+
+        CompletableFuture.runAsync(() -> {
+            UserContext.set(8L);
+            try {
+                initial.onCompleteResponse(toolCall("provider-call-1"));
+                assertThat(UserContext.current()).isEqualTo(8L);
+                assertThat(UserContext.requiresOwnKey()).isFalse();
+            } finally {
+                UserContext.clear();
+            }
+        }).join();
+
+        var requests = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(streamingModel, times(2)).chat(requests.capture(), any(StreamingChatResponseHandler.class));
+        var initialRequest = requests.getAllValues().get(0);
+        assertThat(initialRequest.toolSpecifications()).extracting(ToolSpecification::name).containsExactly(GENERATE);
+        assertThat(initialRequest.messages().get(0).toString()).contains("仅当本次 message 明确要求", "禁止代写、猜测或补造答案");
+        var followUp = requests.getValue().messages();
+        assertThat(followUp).hasSize(3);
+        assertThat(((AiMessage) followUp.get(1)).toolExecutionRequests().get(0).id()).isEqualTo("provider-call-1");
+        var toolResult = (ToolExecutionResultMessage) followUp.get(2);
+        assertThat(toolResult.id()).isEqualTo("provider-call-1");
+        assertThat(toolResult.text()).contains("job-1").doesNotContain("fixture argument");
+
+        var running = ArgumentCaptor.forClass(ToolEvent.class);
+        var result = ArgumentCaptor.forClass(ToolEvent.class);
+        var order = inOrder(observer, tools);
+        order.verify(observer).onToolCall(running.capture());
+        order.verify(tools).execute(eq(running.getValue().callId()), eq(GENERATE), eq(TOOL_ARGUMENTS), eq(RUN_ID));
+        order.verify(observer).onToolResult(result.capture());
+        assertThat(running.getValue().status()).isEqualTo("running");
+        assertThat(result.getValue()).isEqualTo(generated(running.getValue().callId()));
+        assertThat(json.readTree(rows.get(1).getToolsJson()).size()).isEqualTo(1);
+        assertThat(rows.get(1).getToolsJson()).contains("completed", "job-1").doesNotContain("fixture argument");
+
+        var answer = nativeHandler(2);
+        partial(answer, "模拟卷任务已提交。\n" + STREAM_CITATIONS);
+        answer.onCompleteResponse(null);
+
+        var reply = ArgumentCaptor.forClass(AssistantView.class);
+        verify(observer).onDone(reply.capture());
+        assertThat(reply.getValue().tools()).containsExactly(result.getValue());
+        assertThat(reply.getValue().citations()).extracting(AssistantView.Citation::evidenceId).containsExactly(21L);
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(1).getContent()).isEqualTo(reply.getValue().answer());
+        var detail = streamingService.getSession(null, USER_ID, reply.getValue().sessionId());
+        assertThat(detail.messages().get(1).tools()).containsExactly(result.getValue());
+    }
+
+    @Test
+    void persistsTheToolResultWhenTheStreamIsCancelledFromInsideTheTool() throws Exception {
+        var rows = storedToolTurn();
+        enableGenerateTool();
+
+        var stream = streamingService.chatSessionStream(null, USER_ID, null, "请生成模拟卷。", observer);
+        when(tools.execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), isNull())).thenAnswer(invocation -> {
+            stream.cancel();
+            return generated(invocation.getArgument(0));
+        });
+        nativeHandler(1).onCompleteResponse(toolCall("provider-call"));
+
+        verify(streamingModel, times(1)).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        verify(observer).onToolCall(any());
+        verify(observer, never()).onToolResult(any());
+        verify(observer, never()).onDone(any());
+        assertThat(rows.get(1).getContent()).isEmpty();
+        var detail = streamingService.getSession(null, USER_ID, UUID.fromString(rows.get(1).getSessionId()));
+        assertThat(detail.messages().get(1).tools()).extracting(ToolEvent::status).containsExactly("completed");
+    }
+
+    @Test
+    void fallsBackToPlainStreamingWithTheExistingResultWhenAProviderRejectsTools() {
+        var rows = storedToolTurn();
+        enableGenerateTool();
+        when(tools.execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), isNull()))
+                .thenAnswer(invocation -> generated(invocation.getArgument(0)));
+        streamingService.chatSessionStream(null, USER_ID, null, "请生成模拟卷。", observer);
+        nativeHandler(1).onCompleteResponse(toolCall("provider-call"));
+
+        nativeHandler(2).onError(new InvalidRequestException("This model does not support tools"));
+
+        var prompt = ArgumentCaptor.forClass(String.class);
+        var callback = ArgumentCaptor.forClass(StreamingChatResponseHandler.class);
+        verify(streamingModel).chat(prompt.capture(), callback.capture());
+        assertThat(prompt.getValue()).contains("job-1", "禁止声称未执行的操作已完成").doesNotContain("fixture argument");
+        verify(observer).onDelta("当前模型不支持工具调用，已切换为普通问答。\n\n");
+        partial(callback.getValue(), "任务已排队。");
+        callback.getValue().onCompleteResponse(null);
+
+        verify(tools, times(1)).execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), isNull());
+        assertThat(rows.get(1).getContent()).contains("当前模型不支持工具调用", "任务已排队。");
+        assertThat(rows.get(1).getToolsJson()).contains("job-1");
+    }
+
+    @Test
+    void limitsRepeatedToolRequestsAndNeverReappliesTheSameOperation() {
+        var rows = storedToolTurn();
+        enableGenerateTool();
+        when(tools.execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), isNull()))
+                .thenAnswer(invocation -> generated(invocation.getArgument(0)));
+        streamingService.chatSessionStream(null, USER_ID, null, "请生成模拟卷。", observer);
+        nativeHandler(1).onCompleteResponse(toolCall("provider-call-1"));
+        nativeHandler(2).onCompleteResponse(toolCall("provider-call-2"));
+        nativeHandler(3).onCompleteResponse(toolCall("provider-call-3"));
+
+        var requests = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(streamingModel, times(4)).chat(requests.capture(), any(StreamingChatResponseHandler.class));
+        assertThat(requests.getValue().toolSpecifications()).isEmpty();
+        nativeHandler(4).onCompleteResponse(toolCall("provider-call-4"));
+        streamingHandler().onError(new IllegalStateException("fixture provider error"));
+
+        verify(tools, times(1)).execute(anyString(), eq(GENERATE), eq(TOOL_ARGUMENTS), isNull());
+        verify(observer, times(1)).onToolCall(any());
+        verify(observer, times(1)).onToolResult(any());
+        verify(observer).onError("AI 助手生成失败，请重试。");
+        assertThat(rows.get(1).getToolsJson()).contains("completed", "job-1");
+    }
+
+    private void enableGenerateTool() {
+        when(tools.specifications()).thenReturn(List.of(ToolSpecification.builder().name(GENERATE).build()));
+    }
+
+    private StreamingChatResponseHandler nativeHandler(int round) {
+        var callbacks = ArgumentCaptor.forClass(StreamingChatResponseHandler.class);
+        verify(streamingModel, times(round)).chat(any(ChatRequest.class), callbacks.capture());
+        return callbacks.getValue();
+    }
+
+    private static ChatResponse toolCall(String id) {
+        var request = ToolExecutionRequest.builder().id(id).name(GENERATE).arguments(TOOL_ARGUMENTS).build();
+        return ChatResponse.builder().aiMessage(AiMessage.from(request)).build();
+    }
+
+    private static ToolEvent generated(String callId) {
+        return new ToolEvent(callId, GENERATE, "completed", "已提交模拟卷生成任务。", RUN_ID, null, "job-1", null);
+    }
+
+    private List<AssistantMessage> storedToolTurn() {
+        var session = new AtomicReference<AssistantSession>();
+        var rows = new ArrayList<AssistantMessage>();
+        when(sessions.insert(any(AssistantSession.class))).thenAnswer(invocation -> {
+            session.set(invocation.getArgument(0));
+            return 1;
+        });
+        when(sessions.selectOne(any())).thenAnswer(invocation -> session.get());
+        when(sessions.selectById(anyString())).thenAnswer(invocation -> session.get());
+        when(storedMessages.insert(any(AssistantMessage.class))).thenAnswer(invocation -> {
+            AssistantMessage row = invocation.getArgument(0);
+            row.setId(rows.size() + 1L);
+            rows.add(row);
+            return 1;
+        });
+        when(storedMessages.updateById(any(AssistantMessage.class))).thenAnswer(invocation -> {
+            AssistantMessage changes = invocation.getArgument(0);
+            AssistantMessage stored = rows.get(changes.getId().intValue() - 1);
+            stored.setToolsJson(changes.getToolsJson());
+            if (changes.getContent() != null) {
+                stored.setContent(changes.getContent());
+                stored.setCitationsJson(changes.getCitationsJson());
+            }
+            return 1;
+        });
+        when(storedMessages.selectList(any())).thenAnswer(invocation -> List.copyOf(rows));
+        return rows;
     }
 
     @ParameterizedTest
@@ -760,7 +1128,7 @@ class AssistantServiceTest {
         when(sessions.selectList(any())).thenReturn(List.of(session(RUN_ID, USER_ID, 2)));
 
         assertThat(service.listSessions(RUN_ID, USER_ID)).containsExactly(new AssistantSessionSummary(
-                SESSION_ID, TITLE, 2, "2026-12-02T10:15:00", "2026-12-02T10:16:00"));
+                SESSION_ID, TITLE, 2, "2026-12-02T10:15:00", "2026-12-02T10:16:00", RUN_ID, null));
 
         var order = inOrder(orchestrator, sessions);
         order.verify(orchestrator).requireOwnedRun(RUN_ID, USER_ID);
@@ -817,7 +1185,7 @@ class AssistantServiceTest {
 
     private AssistantService serviceWithRetrieval(boolean enabled) {
         return new AssistantService(orchestrator, packs, points, evidence, llm, redis, json, knowledge, retriever,
-                enabled, sessions, storedMessages, transactions);
+                enabled, sessions, storedMessages, transactions, tools, quota);
     }
 
     private static AssistantSession session(String runId, Long userId, int messageCount) {

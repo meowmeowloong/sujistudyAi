@@ -113,6 +113,26 @@ public class MockAttemptService {
         if (attempt == null) {
             throw new MaterialNotFoundException("尚未提交作答");
         }
+        return readDiagnosis(attempt);
+    }
+
+    @Transactional(readOnly = true)
+    public Diagnosis get(String runId, Long userId, Long attemptId) {
+        var run = orchestrator.requireOwnedRun(runId, userId);
+        if (attemptId == null || attemptId <= 0) {
+            throw new IllegalArgumentException("请提供有效的作答编号");
+        }
+        MockAttempt attempt = attempts.selectOne(Wrappers.<MockAttempt>lambdaQuery()
+                .eq(MockAttempt::getId, attemptId)
+                .eq(MockAttempt::getRunId, run.getRunId())
+                .eq(MockAttempt::getUserId, userId));
+        if (attempt == null) {
+            throw new MaterialNotFoundException("作答记录不存在");
+        }
+        return readDiagnosis(attempt);
+    }
+
+    private Diagnosis readDiagnosis(MockAttempt attempt) {
         List<MockAttemptAnswer> graded = answers.selectList(Wrappers.<MockAttemptAnswer>lambdaQuery()
                 .eq(MockAttemptAnswer::getAttemptId, attempt.getId())
                 .orderByAsc(MockAttemptAnswer::getQuestionNo));
@@ -196,10 +216,13 @@ public class MockAttemptService {
                 覆盖每个题号且仅出现一次，correct 为布尔值，reason 为不超过 60 字的字符串。
                 只返回 JSON 对象，格式为 {"results":[{"questionNo":1,"correct":true,"reason":"结论正确"}]}。
                 """.formatted(objectMapper.valueToTree(questions).toString());
-        boolean ownKeyRequired = quota != null && quota.checkSharedModelAvailability(userId);
-        Long previousUserId = UserContext.current();
+        QuotaService.Admission admission = quota != null && userId != null ? quota.admit(userId) : null;
+        boolean quotaOwnKeyRequired = admission != null && admission.ownKeyRequired();
         boolean previousOwnKeyRequired = UserContext.requiresOwnKey();
-        if (ownKeyRequired) {
+        boolean ownKeyRequired = previousOwnKeyRequired || quotaOwnKeyRequired;
+        Long previousUserId = UserContext.current();
+        boolean contextChanged = ownKeyRequired && userId != null;
+        if (contextChanged) {
             UserContext.set(userId, true);
         }
         JsonNode response;
@@ -212,7 +235,7 @@ public class MockAttemptService {
         } catch (JsonProcessingException | RuntimeException exception) {
             throw new IllegalStateException(GRADING_FAILED, exception);
         } finally {
-            if (ownKeyRequired) {
+            if (contextChanged) {
                 UserContext.set(previousUserId, previousOwnKeyRequired);
             }
         }

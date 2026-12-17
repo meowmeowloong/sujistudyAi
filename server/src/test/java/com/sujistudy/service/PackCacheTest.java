@@ -24,6 +24,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -44,7 +45,7 @@ class PackCacheTest {
     }
 
     @Test
-    void serializesPackAndSupplementTimestampsWithFifteenMinuteTtl() {
+    void serializesPackAndSupplementTimestampsWithJitteredFifteenMinuteTtl() {
         when(redis.opsForValue()).thenReturn(values);
         LocalDateTime created = LocalDateTime.of(2026, 11, 30, 9, 30, 45);
         Pack pack = new Pack();
@@ -57,12 +58,34 @@ class PackCacheTest {
         cache.put(view);
 
         var data = ArgumentCaptor.forClass(String.class);
-        verify(values).set(eq(KEY), data.capture(), eq(Duration.ofMinutes(15)));
+        var ttl = ArgumentCaptor.forClass(Duration.class);
+        verify(values).set(eq(KEY), data.capture(), ttl.capture());
+        assertThat(ttl.getValue())
+                .isGreaterThanOrEqualTo(Duration.ofMinutes(15))
+                .isLessThanOrEqualTo(Duration.ofMinutes(18));
         when(values.get(KEY)).thenReturn(data.getValue());
         var cached = cache.get(RUN_ID);
 
         assertThat(cached.pack().getCreatedAt()).isEqualTo(created);
         assertThat(cached.supplements()).containsExactly(supplement);
+    }
+
+    @Test
+    void keepsEveryWrittenTtlInsideTheJitterRange() {
+        when(redis.opsForValue()).thenReturn(values);
+        Pack pack = new Pack();
+        pack.setRunId(RUN_ID);
+        var view = new PackView(pack, List.of(), List.of(), List.of(), List.of());
+
+        for (int i = 0; i < 30; i++) {
+            cache.put(view);
+        }
+
+        var ttl = ArgumentCaptor.forClass(Duration.class);
+        verify(values, org.mockito.Mockito.times(30)).set(eq(KEY), anyString(), ttl.capture());
+        assertThat(ttl.getAllValues()).allSatisfy(duration -> assertThat(duration)
+                .isGreaterThanOrEqualTo(Duration.ofMinutes(15))
+                .isLessThanOrEqualTo(Duration.ofMinutes(18)));
     }
 
     @Test

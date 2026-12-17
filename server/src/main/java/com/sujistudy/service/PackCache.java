@@ -12,12 +12,14 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Component
 public class PackCache {
     private static final Logger LOGGER = LoggerFactory.getLogger(PackCache.class);
     private static final String PREFIX = "sujistudy:pack:";
-    private static final Duration TTL = Duration.ofMinutes(15);
+    private static final Duration BASE_TTL = Duration.ofMinutes(15);
+    private static final int MAX_JITTER_SECONDS = 180;
 
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
@@ -49,7 +51,8 @@ public class PackCache {
 
     public void put(PackView view) {
         try {
-            redis.opsForValue().set(PREFIX + view.pack().getRunId(), json.writeValueAsString(view), TTL);
+            Duration ttl = BASE_TTL.plusSeconds(ThreadLocalRandom.current().nextLong(0, MAX_JITTER_SECONDS + 1));
+            redis.opsForValue().set(PREFIX + view.pack().getRunId(), json.writeValueAsString(view), ttl);
         } catch (DataAccessException | JsonProcessingException exception) {
             LOGGER.debug("写入复习包缓存失败");
         }

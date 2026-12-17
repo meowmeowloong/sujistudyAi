@@ -2,8 +2,12 @@ package com.sujistudy.controller;
 
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.UploadSession;
+import com.sujistudy.service.UploadFingerprintConflictException;
+import com.sujistudy.service.UploadPresignUnsupportedException;
 import com.sujistudy.service.UploadService;
 import com.sujistudy.service.UploadService.ActiveUpload;
+import com.sujistudy.service.UploadService.PresignedPart;
+import com.sujistudy.service.UploadService.PresignedParts;
 import com.sujistudy.service.UploadService.UploadStatus;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -43,8 +47,11 @@ public class UploadController {
     @PostMapping("/init")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> init(@RequestBody InitUploadRequest request) {
-        UploadSession session = uploadService.createSession(request.materialId(), request.totalParts(),
-                UserContext.require());
+        Long userId = UserContext.require();
+        UploadSession session = request.fileHash() == null && request.fileSize() == null
+                ? uploadService.createSession(request.materialId(), request.totalParts(), userId)
+                : uploadService.createSession(request.materialId(), request.totalParts(), userId,
+                        request.fileHash(), request.fileSize());
         return Map.of("uploadId", session.getUploadId(), "totalParts", session.getTotalParts());
     }
 
@@ -64,6 +71,24 @@ public class UploadController {
         return Map.of("objectKey", uploadService.complete(uploadId, UserContext.require()));
     }
 
+    @PostMapping("/{uploadId}/parts/{partNo}/presign")
+    public PresignedPart presignPart(@PathVariable("uploadId") String uploadId,
+                                     @PathVariable("partNo") int partNo,
+                                     @RequestBody(required = false) PresignRequest request) {
+        PresignRequest payload = request == null ? new PresignRequest(null, null, null, null) : request;
+        Long partSize = payload.partSize() != null ? payload.partSize() : payload.size();
+        return uploadService.presignPart(uploadId, partNo, payload.fileHash(), payload.fileSize(), partSize,
+                UserContext.require());
+    }
+
+    @PostMapping("/{uploadId}/parts/presign")
+    public PresignedParts presignParts(@PathVariable("uploadId") String uploadId,
+                                       @RequestBody PresignBatchRequest request) {
+        Long partSize = request.partSize() != null ? request.partSize() : request.size();
+        return uploadService.presignParts(uploadId, request.partNos(), request.fileHash(), request.fileSize(),
+                partSize, UserContext.require());
+    }
+
     @GetMapping("/active")
     public List<ActiveUpload> activeUploads() {
         return uploadService.listActiveUploads(UserContext.require());
@@ -78,6 +103,20 @@ public class UploadController {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, String> invalidArgument(IllegalArgumentException exception) {
         return Map.of("error", Objects.toString(exception.getMessage(), "上传参数无效"));
+    }
+
+    @ExceptionHandler(UploadFingerprintConflictException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public Map<String, String> fingerprintConflict(UploadFingerprintConflictException exception) {
+        return Map.of("error", Objects.toString(exception.getMessage(), "文件指纹与原上传会话不一致，请重新选择原文件。"),
+                "code", "UPLOAD_FINGERPRINT_MISMATCH");
+    }
+
+    @ExceptionHandler(UploadPresignUnsupportedException.class)
+    @ResponseStatus(HttpStatus.NOT_IMPLEMENTED)
+    public Map<String, String> presignUnsupported(UploadPresignUnsupportedException exception) {
+        return Map.of("error", Objects.toString(exception.getMessage(), "未开启 MinIO 预签名直传"),
+                "code", "UPLOAD_PRESIGN_UNSUPPORTED");
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, HttpMediaTypeNotSupportedException.class})
@@ -104,6 +143,13 @@ public class UploadController {
         return Map.of("error", "分片不得超过 50MB，请求不得超过 60MB");
     }
 
-    public record InitUploadRequest(Long materialId, int totalParts) {
+    public record InitUploadRequest(Long materialId, int totalParts, String fileHash, Long fileSize) {
+    }
+
+    public record PresignRequest(String fileHash, Long fileSize, Long partSize, Long size) {
+    }
+
+    public record PresignBatchRequest(List<Integer> partNos, String fileHash, Long fileSize,
+                                      Long partSize, Long size) {
     }
 }

@@ -34,17 +34,20 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -124,14 +127,18 @@ class MockAttemptControllerTest {
 
     @Test
     void exhaustedSharedQuotaRejectsSubjectiveGradingWithoutUpdatingUsage() throws Exception {
-        when(usage.usedToday(USER_ID)).thenReturn(20);
+        LocalDate today = LocalDate.of(2026, 12, 16);
+        when(usage.today()).thenReturn(today);
+        when(usage.increment(USER_ID, today, 20)).thenReturn(0);
 
         gradingMvc(false).perform(post(RUN_URL + "/attempts").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"paperId\":123,\"answers\":[{\"questionNo\":1,\"answer\":\"回答\"}]}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.code").value("QUOTA_EXHAUSTED"));
 
-        verify(usage).usedToday(USER_ID);
+        verify(usage).today();
+        verify(usage).ensureDate(USER_ID, today);
+        verify(usage).increment(USER_ID, today, 20);
         verifyNoMoreInteractions(usage);
         verifyNoInteractions(llm, attempts);
     }
@@ -149,6 +156,7 @@ class MockAttemptControllerTest {
     @Test
     void personalChatKeyExemptsSubjectiveGradingAndKeepsModelSelectionOnThatKey() throws Exception {
         when(modelConfigs.findByUserAndCapability(USER_ID, "CHAT")).thenReturn(new UserLlmConfig());
+        when(usage.usedToday(USER_ID)).thenReturn(4);
         when(llm.complete(any())).thenAnswer(call -> {
             assertTrue(UserContext.requiresOwnKey());
             return "{\"results\":[{\"questionNo\":1,\"correct\":true,\"reason\":\"结论一致\"}]}";
@@ -160,7 +168,9 @@ class MockAttemptControllerTest {
                 .andExpect(jsonPath("$.questions[0].correct").value(true));
 
         assertFalse(UserContext.requiresOwnKey());
-        verifyNoInteractions(usage);
+        verify(usage).usedToday(USER_ID);
+        verify(usage, never()).increment(eq(USER_ID), any(), anyInt());
+        verifyNoMoreInteractions(usage);
     }
 
     private MockMvc guardedMvc() {
@@ -218,12 +228,29 @@ class MockAttemptControllerTest {
     }
 
     @Test
-    void otherUsersRunReturns404ForBothRoutes() throws Exception {
+    void readsTheRequestedAttemptForTheCurrentUser() throws Exception {
+        when(service.get(RUN_ID, USER_ID, 15L)).thenReturn(new MockAttemptService.Diagnosis(
+                15L, LocalDateTime.of(2026, 11, 28, 12, 0), 1, 1, 1.0, List.of(), List.of()));
+
+        mvc.perform(get(RUN_URL + "/attempts/15"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attemptId").value(15));
+
+        verify(service).get(RUN_ID, USER_ID, 15L);
+        verifyNoMoreInteractions(service);
+    }
+
+    @Test
+    void otherUsersRunReturns404ForAttemptRoutes() throws Exception {
         when(service.latest("run-1", USER_ID)).thenThrow(new MaterialNotFoundException("运行不存在"));
         when(service.submit("run-1", USER_ID, 123L, List.of()))
                 .thenThrow(new MaterialNotFoundException("运行不存在"));
+        when(service.get(RUN_ID, USER_ID, 15L)).thenThrow(new MaterialNotFoundException("运行不存在"));
 
         mvc.perform(get(RUN_URL + "/diagnosis"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("运行不存在"));
+        mvc.perform(get(RUN_URL + "/attempts/15"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("运行不存在"));
         mvc.perform(post(RUN_URL + "/attempts").contentType(MediaType.APPLICATION_JSON)

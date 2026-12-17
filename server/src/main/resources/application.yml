@@ -24,8 +24,8 @@ spring:
     password: ${SUJISTUDY_RABBITMQ_PASSWORD:}
     listener:
       simple:
-        concurrency: ${SUJISTUDY_RABBITMQ_CONCURRENCY:1}
-        max-concurrency: ${SUJISTUDY_RABBITMQ_MAX_CONCURRENCY:1}
+        concurrency: ${SUJISTUDY_RABBITMQ_CONCURRENCY:2}
+        max-concurrency: ${SUJISTUDY_RABBITMQ_MAX_CONCURRENCY:2}
         prefetch: ${SUJISTUDY_RABBITMQ_PREFETCH:1}
         default-requeue-rejected: false
         retry:
@@ -36,3 +36,19 @@ spring:
 server:
   port: 8080
   forward-headers-strategy: ${SUJISTUDY_FORWARD_HEADERS_STRATEGY:native}
+
+sujistudy:
+  llm:
+    fallback:
+      base-url: ${SUJISTUDY_LLM_FALLBACK_BASE_URL:}
+      api-key: ${SUJISTUDY_LLM_FALLBACK_API_KEY:}
+      model: ${SUJISTUDY_LLM_FALLBACK_MODEL:}
+    role-models:
+      planner: ${SUJISTUDY_LLM_ROLE_MODEL_PLANNER:}
+      harvester: ${SUJISTUDY_LLM_ROLE_MODEL_HARVESTER:}
+      aligner: ${SUJISTUDY_LLM_ROLE_MODEL_ALIGNER:}
+      writer: ${SUJISTUDY_LLM_ROLE_MODEL_WRITER:}
+      critic: ${SUJISTUDY_LLM_ROLE_MODEL_CRITIC:}
+      examiner: ${SUJISTUDY_LLM_ROLE_MODEL_EXAMINER:}
+  harness:
+    token-soft-budget: ${SUJISTUDY_HARNESS_TOKEN_SOFT_BUDGET:200000}

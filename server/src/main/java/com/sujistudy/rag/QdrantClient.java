@@ -29,6 +29,8 @@ public class QdrantClient {
 
     private static final int VECTOR_SIZE = 1024;
     private static final int UPSERT_BATCH_SIZE = 128;
+    private static final String DENSE_VECTOR = "dense";
+    private static final String SPARSE_VECTOR = "sparse";
     private static final Duration CONNECTION_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
@@ -38,7 +40,7 @@ public class QdrantClient {
 
     @Autowired
     public QdrantClient(@Value("${SUJISTUDY_QDRANT_URL:http://127.0.0.1:6333}") String baseUrl,
-                        @Value("${SUJISTUDY_QDRANT_COLLECTION:sujistudy_chunks}") String collectionName,
+                        @Value("${SUJISTUDY_QDRANT_COLLECTION:sujistudy_chunks_hybrid}") String collectionName,
                         ObjectMapper json) {
         this(baseUrl, collectionName, json, HttpClient.newBuilder().connectTimeout(CONNECTION_TIMEOUT).build());
     }
@@ -57,13 +59,25 @@ public class QdrantClient {
             return;
         }
         ObjectNode body = json.createObjectNode();
-        body.putObject("vectors").put("size", VECTOR_SIZE).put("distance", "Cosine");
+        body.putObject("vectors").putObject(DENSE_VECTOR)
+                .put("size", VECTOR_SIZE).put("distance", "Cosine");
+        body.putObject("sparse_vectors").putObject(SPARSE_VECTOR).put("modifier", "idf");
         requireSuccess(send("PUT", "", body));
     }
 
     public void upsert(List<Chunk> chunks, List<float[]> vectors) {
+        List<SparseVector> sparseVectors = chunks.stream()
+                .map(chunk -> SparseVectorEncoder.encode(chunk.text()))
+                .toList();
+        upsert(chunks, vectors, sparseVectors);
+    }
+
+    public void upsert(List<Chunk> chunks, List<float[]> vectors, List<SparseVector> sparseVectors) {
         if (chunks.size() != vectors.size()) {
             throw new RagUnavailableException("Qdrant 写入的片段数量和向量数量不一致");
+        }
+        if (chunks.size() != sparseVectors.size()) {
+            throw new RagUnavailableException("Qdrant 写入的片段数量和稀疏向量数量不一致");
         }
 
         for (int start = 0; start < chunks.size();) {
@@ -74,7 +88,7 @@ public class QdrantClient {
             for (int i = start; i < end; i++) {
                 Chunk chunk = chunks.get(i);
                 ObjectNode point = points.addObject().put("id", chunk.id().toString());
-                point.set("vector", json.valueToTree(vectors.get(i)));
+                point.set("vector", namedVector(vectors.get(i), sparseVectors.get(i)));
                 writePayload(point.putObject("payload"), chunk);
             }
             requireSuccess(send("PUT", "/points?wait=true", body));
@@ -115,6 +129,67 @@ public class QdrantClient {
         }
     }
 
+    public List<SearchHit> queryHybrid(float[] denseVector, SparseVector sparseVector, List<Long> materialIds,
+                                        int prefetchLimit, int limit) {
+        if (materialIds == null || materialIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> scope = materialIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (scope.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> allowed = Set.copyOf(scope);
+        ObjectNode body = json.createObjectNode();
+        ArrayNode prefetch = body.putArray("prefetch");
+
+        ObjectNode dense = prefetch.addObject();
+        dense.set("query", json.valueToTree(denseVector));
+        dense.put("using", DENSE_VECTOR);
+        dense.put("limit", prefetchLimit);
+        ArrayNode denseScope = materialMatch(dense).putArray("any");
+        scope.forEach(denseScope::add);
+
+        ObjectNode sparse = prefetch.addObject();
+        ObjectNode sparseQuery = sparse.putObject("query");
+        ArrayNode indices = sparseQuery.putArray("indices");
+        ArrayNode values = sparseQuery.putArray("values");
+        if (sparseVector != null) {
+            sparseVector.indices().forEach(indices::add);
+            sparseVector.values().forEach(values::add);
+        }
+        sparse.put("using", SPARSE_VECTOR);
+        sparse.put("limit", prefetchLimit);
+        ArrayNode sparseScope = materialMatch(sparse).putArray("any");
+        scope.forEach(sparseScope::add);
+
+        body.putObject("query").put("fusion", "rrf");
+        body.put("limit", limit);
+        body.put("with_payload", true);
+
+        HttpResponse<String> response = send("POST", "/points/query", body);
+        requireSuccess(response);
+        try {
+            JsonNode result = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(response.body()).path("result");
+            JsonNode points = result.isObject() ? result.path("points") : result;
+            if (!points.isArray()) {
+                throw new IllegalArgumentException("缺少 Qdrant 混合查询结果");
+            }
+            List<SearchHit> hits = new ArrayList<>();
+            for (JsonNode hit : points) {
+                JsonNode payload = hit.path("payload");
+                JsonNode materialId = payload.path("material_id");
+                if (materialId.isIntegralNumber() && materialId.canConvertToLong()
+                        && allowed.contains(materialId.longValue())) {
+                    hits.add(readHit(hit, payload, materialId.longValue()));
+                }
+            }
+            return hits;
+        } catch (IOException | RuntimeException exception) {
+            throw new RagUnavailableException("Qdrant 混合查询响应解析失败");
+        }
+    }
+
     public void deleteByMaterial(long materialId) {
         ObjectNode body = json.createObjectNode();
         materialMatch(body).put("value", materialId);
@@ -124,6 +199,18 @@ public class QdrantClient {
     private static ObjectNode materialMatch(ObjectNode body) {
         return body.putObject("filter").putArray("must").addObject()
                 .put("key", "material_id").putObject("match");
+    }
+
+    private ObjectNode namedVector(float[] denseVector, SparseVector sparseVector) {
+        ObjectNode vector = json.createObjectNode();
+        vector.set(DENSE_VECTOR, json.valueToTree(denseVector));
+        ObjectNode sparse = vector.putObject(SPARSE_VECTOR);
+        ArrayNode indices = sparse.putArray("indices");
+        ArrayNode values = sparse.putArray("values");
+        SparseVector safeSparse = sparseVector == null ? SparseVector.empty() : sparseVector;
+        safeSparse.indices().forEach(indices::add);
+        safeSparse.values().forEach(values::add);
+        return vector;
     }
 
     private static void writePayload(ObjectNode payload, Chunk chunk) {

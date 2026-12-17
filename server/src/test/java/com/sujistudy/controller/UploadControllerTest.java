@@ -13,7 +13,11 @@ import com.sujistudy.mapper.VideoSummaryMapper;
 import com.sujistudy.model.MaterialType;
 import com.sujistudy.service.MaterialService;
 import com.sujistudy.service.PreprocessProducer;
+import com.sujistudy.service.UploadFingerprintConflictException;
+import com.sujistudy.service.UploadPresignUnsupportedException;
 import com.sujistudy.service.UploadService;
+import com.sujistudy.service.UploadService.PresignedPart;
+import com.sujistudy.service.UploadService.PresignedParts;
 import com.sujistudy.storage.StorageProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -178,5 +182,105 @@ class UploadControllerTest {
                 .andExpect(content().json("""
                         {"error":"单次上传分片数不能超过 1000"}
                         """, true));
+    }
+
+    @Test
+    void initializesUploadWithFileFingerprintAndSize() throws Exception {
+        UploadSession session = new UploadSession();
+        session.setUploadId("upload-1");
+        session.setTotalParts(2);
+        when(uploadService.createSession(1L, 2, 7L, "hash-a", 1024L)).thenReturn(session);
+
+        mockMvc.perform(post("/api/uploads/init")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"materialId":1,"totalParts":2,"fileHash":"hash-a","fileSize":1024}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(content().json("""
+                        {"uploadId":"upload-1","totalParts":2}
+                        """, true));
+
+        org.mockito.Mockito.verify(uploadService).createSession(1L, 2, 7L, "hash-a", 1024L);
+    }
+
+    @Test
+    void returnsPresignedPartUrl() throws Exception {
+        when(uploadService.presignPart("upload-1", 2, "hash-a", 1024L, 100L, 7L))
+                .thenReturn(new PresignedPart("https://files.example.com/bucket/uploads/upload-1/part-2?sig=1",
+                        300, 2));
+
+        mockMvc.perform(post("/api/uploads/upload-1/parts/2/presign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fileHash":"hash-a","fileSize":1024,"partSize":100}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(content().json("""
+                        {"url":"https://files.example.com/bucket/uploads/upload-1/part-2?sig=1",
+                         "expiresInSeconds":300,"partNo":2}
+                        """, true));
+    }
+
+    @Test
+    void acceptsPresignRequestWithoutFingerprintOrBody() throws Exception {
+        when(uploadService.presignPart("upload-1", 1, null, null, null, 7L))
+                .thenReturn(new PresignedPart("https://files.example.com/part-1", 300, 1));
+
+        mockMvc.perform(post("/api/uploads/upload-1/parts/1/presign"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.partNo").value(1));
+    }
+
+    @Test
+    void returnsConflictWhenResumeFingerprintMismatches() throws Exception {
+        when(uploadService.presignPart("upload-1", 1, "wrong", 1024L, 100L, 7L))
+                .thenThrow(new UploadFingerprintConflictException(
+                        "文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。"));
+
+        mockMvc.perform(post("/api/uploads/upload-1/parts/1/presign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fileHash":"wrong","fileSize":1024,"partSize":100}
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(content().json("""
+                        {"error":"文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。",
+                         "code":"UPLOAD_FINGERPRINT_MISMATCH"}
+                        """, true));
+    }
+
+    @Test
+    void returnsNotImplementedWhenPresignIsDisabled() throws Exception {
+        when(uploadService.presignPart("upload-1", 1, "hash-a", 1024L, 100L, 7L))
+                .thenThrow(new UploadPresignUnsupportedException("未开启 MinIO 预签名直传"));
+
+        mockMvc.perform(post("/api/uploads/upload-1/parts/1/presign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fileHash":"hash-a","fileSize":1024,"partSize":100}
+                                """))
+                .andExpect(status().isNotImplemented())
+                .andExpect(content().json("""
+                        {"error":"未开启 MinIO 预签名直传","code":"UPLOAD_PRESIGN_UNSUPPORTED"}
+                        """, true));
+    }
+
+    @Test
+    void returnsBatchPresignedPartUrls() throws Exception {
+        when(uploadService.presignParts("upload-1", List.of(1, 2), "hash-a", 1024L, 100L, 7L))
+                .thenReturn(new PresignedParts(300, List.of(
+                        new PresignedPart("https://files.example.com/part-1", 300, 1),
+                        new PresignedPart("https://files.example.com/part-2", 300, 2))));
+
+        mockMvc.perform(post("/api/uploads/upload-1/parts/presign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"partNos":[1,2],"fileHash":"hash-a","fileSize":1024,"partSize":100}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresInSeconds").value(300))
+                .andExpect(jsonPath("$.parts[0].partNo").value(1))
+                .andExpect(jsonPath("$.parts[1].url").value("https://files.example.com/part-2"));
     }
 }

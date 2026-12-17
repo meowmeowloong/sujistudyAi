@@ -2,6 +2,7 @@ package com.sujistudy.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.assistant.AssistantService;
+import com.sujistudy.assistant.AssistantTools;
 import com.sujistudy.assistant.AssistantView;
 import com.sujistudy.auth.AuthFilter;
 import com.sujistudy.auth.TokenService;
@@ -21,6 +22,7 @@ import com.sujistudy.mapper.PackPointMapper;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.service.HarnessOrchestrator;
 import com.sujistudy.service.OperationGuardService;
+import com.sujistudy.service.QuotaService;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -104,7 +106,8 @@ class AssistantControllerTest {
         when(transactions.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(guardRedis.opsForZSet()).thenReturn(leases);
         var service = new AssistantService(orchestrator, packs, points, evidence, llm, redis, new ObjectMapper(),
-                knowledge, null, false, sessions, messages, transactions);
+                knowledge, null, false, sessions, messages, transactions,
+                mock(AssistantTools.class), mock(QuotaService.class));
         var guard = new OperationGuardService(Optional.of(guardRedis), 20, 2, 720, 15, 12, 15);
         mvc = MockMvcBuilders.standaloneSetup(new AssistantController(service, guard))
                 .addFilters(new AuthFilter(tokens)).build();

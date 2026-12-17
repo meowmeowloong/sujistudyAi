@@ -9,10 +9,14 @@ import com.sujistudy.entity.UserLlmConfig;
 import com.sujistudy.mapper.SystemModelConfigMapper;
 import com.sujistudy.mapper.UserLlmConfigMapper;
 import com.sun.net.httpserver.HttpServer;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.exception.RateLimitException;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.output.TokenUsage;
 import okhttp3.Dns;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,6 +64,7 @@ class ChatModelFactoryTest {
     @AfterEach
     void tearDown() {
         UserContext.clear();
+        LlmTraceCollector.clear();
         if (server != null) {
             server.stop(0);
         }
@@ -289,6 +295,57 @@ class ChatModelFactoryTest {
         assertEquals("https://v1", LlmConfigService.rootBaseUrl("https://v1/v1"));
         assertEquals("https://models.example/gateway", LlmConfigService.rootBaseUrl("https://models.example/gateway/v1/"));
         assertEquals("https://models.example/v1beta", LlmConfigService.rootBaseUrl("https://models.example/v1beta"));
+    }
+
+    @Test
+    void readsFallbackChannelAndRoleModelOverridesFromRoutingProperties() {
+        var routing = new LlmRoutingProperties();
+        routing.getFallback().setBaseUrl("http://127.0.0.1:9");
+        routing.getFallback().setApiKey("fixture-key");
+        routing.getFallback().setModel("fallback-model");
+        routing.setRoleModels(Map.of("planner", "role-model-a", "EXAMINER", " "));
+        var configured = new ChatModelFactory(defaultModel, defaultStreamingModel, configs, null, routing);
+
+        assertEquals("role-model-a", configured.roleModelName("PLANNER"));
+        assertNull(configured.roleModelName("EXAMINER"));
+        assertNull(configured.roleModelName("WRITER"));
+        assertEquals("fallback-model", configured.fallbackModelName());
+        assertNotNull(configured.fallbackModel());
+        assertSame(configured.fallbackModel(), configured.fallbackModel());
+    }
+
+    @Test
+    void fallsBackToConfiguredChannelWhenPrimaryHitsRateLimit() throws Exception {
+        when(defaultModel.chat(any(UserMessage.class))).thenThrow(new RateLimitException("429 Too Many Requests"));
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                byte[] response = """
+                        {"id":"reply","object":"chat.completion","model":"fallback-model",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"fallback-ok"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        var routing = new LlmRoutingProperties();
+        routing.getFallback().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        routing.getFallback().setApiKey("fallback-key");
+        routing.getFallback().setModel("fallback-model");
+        var configured = new ChatModelFactory(defaultModel, defaultStreamingModel, configs, null, routing);
+        LlmTraceCollector trace = LlmTraceCollector.start("WRITER");
+
+        assertEquals("fallback-ok", new LlmSupport(configured).complete("请撰写结论"));
+
+        assertEquals("Bearer fallback-key", authorization.get());
+        assertTrue(trace.fallbackUsed());
+        assertEquals("fallback-model", trace.modelName());
+        assertEquals(7, trace.totalTokens());
+        assertEquals("请撰写结论", trace.promptSnippet());
     }
 
     @Test

@@ -18,6 +18,8 @@ public class AssistantMessage {
     private String content;
     @TableField("citations_json")
     private String citationsJson;
+    @TableField("tools_json")
+    private String toolsJson;
     @TableField("created_at")
     private LocalDateTime createdAt;
 
@@ -59,6 +61,14 @@ public class AssistantMessage {
 
     public void setCitationsJson(String citationsJson) {
         this.citationsJson = citationsJson;
+    }
+
+    public String getToolsJson() {
+        return toolsJson;
+    }
+
+    public void setToolsJson(String toolsJson) {
+        this.toolsJson = toolsJson;
     }
 
     public LocalDateTime getCreatedAt() {

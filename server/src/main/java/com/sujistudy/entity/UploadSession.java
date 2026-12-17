@@ -24,6 +24,10 @@ public class UploadSession {
     private String objectKey;
     @TableField("status")
     private String status;
+    @TableField("file_hash")
+    private String fileHash;
+    @TableField("file_size")
+    private Long fileSize;
     @TableField("created_at")
     private LocalDateTime createdAt;
 
@@ -81,6 +85,22 @@ public class UploadSession {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public String getFileHash() {
+        return fileHash;
+    }
+
+    public void setFileHash(String fileHash) {
+        this.fileHash = fileHash;
+    }
+
+    public Long getFileSize() {
+        return fileSize;
+    }
+
+    public void setFileSize(Long fileSize) {
+        this.fileSize = fileSize;
     }
 
     public LocalDateTime getCreatedAt() {

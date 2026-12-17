@@ -2,7 +2,9 @@ package com.sujistudy.harness;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.auth.UserContext;
 import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.llm.LlmTraceCollector;
 import com.sujistudy.service.EvidenceValidator;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -10,14 +12,28 @@ import org.mockito.ArgumentCaptor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -88,11 +104,15 @@ class ExaminerAgentTest {
         ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
         verify(llmSupport, times(3)).completeJson(prompts.capture());
         List<String> calls = prompts.getAllValues();
-        assertTrue(calls.get(0).contains("输出 8 到 10 组。"));
-        assertTrue(calls.get(1).contains("补足到 8 组，排除已有编号对"));
-        assertTrue(calls.get(1).contains("0:1"));
-        assertTrue(calls.get(1).contains("已有标题：甲乙"));
-        for (String prompt : calls.subList(0, 2)) {
+        String initial = calls.stream().filter(prompt -> prompt.contains("输出 8 到 10 组。"))
+                .findFirst().orElseThrow();
+        String supplement = calls.stream().filter(prompt -> prompt.contains("补足到 8 组，排除已有编号对"))
+                .findFirst().orElseThrow();
+        String quickRefPrompt = calls.stream().filter(prompt -> prompt.contains("C0: "))
+                .findFirst().orElseThrow();
+        assertTrue(supplement.contains("0:1"));
+        assertTrue(supplement.contains("已有标题：甲乙"));
+        for (String prompt : List.of(initial, supplement)) {
             assertTrue(prompt.contains("各自的笔记结论"));
             assertTrue(prompt.contains("编号 0 | 第一章 | 甲 | " + longConclusion + "\n"));
             assertTrue(prompt.contains("编号 1 | 第一章 | 乙 | 乙的结论\n"));
@@ -101,11 +121,11 @@ class ExaminerAgentTest {
             assertFalse(prompt.contains("证据摘录"));
             assertFalse(prompt.contains("甲的出处"));
         }
-        assertTrue(calls.get(2).contains("C0: " + candidate.content()));
-        assertTrue(calls.get(2).contains("以数字序号开头的操作步骤"));
-        assertTrue(calls.get(2).contains("cwnd"));
-        assertTrue(calls.get(2).contains("ssthresh"));
-        assertTrue(calls.get(2).contains("只有计算过程的句子"));
+        assertTrue(quickRefPrompt.contains("C0: " + candidate.content()));
+        assertTrue(quickRefPrompt.contains("以数字序号开头的操作步骤"));
+        assertTrue(quickRefPrompt.contains("cwnd"));
+        assertTrue(quickRefPrompt.contains("ssthresh"));
+        assertTrue(quickRefPrompt.contains("只有计算过程的句子"));
     }
 
     @Test
@@ -277,6 +297,138 @@ class ExaminerAgentTest {
 
         assertEquals(List.of(candidates.get(2), candidates.get(0), candidates.get(41)), ctx.getState("quickRefs"));
         verify(llmSupport, times(2)).completeJson(anyString());
+    }
+
+    @Test
+    void runsContrastAndQuickRefSelectionInParallel() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        LlmSupport llmSupport = mock(LlmSupport.class);
+        EvidenceValidator validator = mock(EvidenceValidator.class);
+        QuickRefBuilder quickRefBuilder = mock(QuickRefBuilder.class);
+        var candidate = new QuickRefBuilder.Candidate("并行候选项内容足够长。", "LECTURE_PAGE", locator(1));
+        when(quickRefBuilder.candidates(List.of(1L))).thenReturn(List.of(candidate));
+        when(validator.validate(eq("LECTURE_PAGE"), anyString()))
+                .thenReturn(new EvidenceValidator.Validation(true, null));
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        when(llmSupport.completeJson(anyString())).thenAnswer(call -> {
+            String prompt = call.getArgument(0);
+            if (prompt.contains("C0: ")) {
+                barrier.await(3, TimeUnit.SECONDS);
+                return objectMapper.readTree("{\"picks\":[0]}");
+            }
+            if (prompt.contains("输出 8 到 10 组。")) {
+                barrier.await(3, TimeUnit.SECONDS);
+                return objectMapper.readTree("{\"contrasts\":[]}");
+            }
+            return objectMapper.readTree("{\"contrasts\":[]}");
+        });
+        HarnessContext ctx = new HarnessContext("run-test", List.of(1L), false);
+        ctx.putState("aligned", List.of(point("甲", 1), point("乙", 2)));
+        ctx.putState("batches", List.of(new ClaimBatch("b1", List.of(
+                new NoteClaim("第一章", "甲", "甲的结论。", List.of()),
+                new NoteClaim("第一章", "乙", "乙的结论。", List.of())), "VALID")));
+
+        JsonNode result = objectMapper.readTree(
+                new ExaminerAgent(llmSupport, validator, quickRefBuilder).execute(ctx));
+
+        assertNotNull(result);
+        assertNotNull(ctx.getState("contrasts"));
+        assertEquals(List.of(candidate), ctx.getState("quickRefs"));
+        verify(llmSupport, times(3)).completeJson(anyString());
+    }
+
+    @Test
+    void branchFailurePublishesNoPartialResultAndClearsBothWorkerContexts() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        LlmSupport llmSupport = mock(LlmSupport.class);
+        QuickRefBuilder quickRefBuilder = mock(QuickRefBuilder.class);
+        var candidate = new QuickRefBuilder.Candidate("累计确认涵盖此前连续收到的数据。", "LECTURE_PAGE", locator(1));
+        when(quickRefBuilder.candidates(List.of(1L))).thenReturn(List.of(candidate));
+        var contextsAfterTasks = new ConcurrentLinkedQueue<WorkerContext>();
+        var workers = new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+            @Override
+            protected void afterExecute(Runnable task, Throwable failure) {
+                contextsAfterTasks.add(new WorkerContext(
+                        UserContext.current(), UserContext.requiresOwnKey(), LlmTraceCollector.current()));
+            }
+        };
+        CyclicBarrier bothBranchesStarted = new CyclicBarrier(2);
+        var quickRefFailure = new IllegalStateException("速查表模型连接超时");
+        LlmTraceCollector trace = LlmTraceCollector.start("EXAMINER");
+        UserContext.set(7L, true);
+        when(llmSupport.completeJson(anyString())).thenAnswer(call -> {
+            assertEquals(7L, UserContext.current());
+            assertTrue(UserContext.requiresOwnKey());
+            assertSame(trace, LlmTraceCollector.current());
+            String prompt = call.getArgument(0);
+            boolean quickRef = prompt.contains("C0: ");
+            if (quickRef || prompt.contains("输出 8 到 10 组。")) {
+                bothBranchesStarted.await(5, TimeUnit.SECONDS);
+            }
+            if (quickRef) {
+                throw quickRefFailure;
+            }
+            return objectMapper.readTree("{\"contrasts\":[]}");
+        });
+        HarnessContext ctx = new HarnessContext("run-failed-branch", List.of(1L), false);
+        ctx.putState("aligned", List.of(point("累计确认", 1), point("选择确认", 2)));
+        ExaminerAgent examiner = new ExaminerAgent(llmSupport, mock(EvidenceValidator.class), quickRefBuilder);
+
+        try (var executors = mockStatic(Executors.class)) {
+            executors.when(() -> Executors.newFixedThreadPool(eq(2), any(ThreadFactory.class))).thenReturn(workers);
+
+            assertSame(quickRefFailure, assertThrows(IllegalStateException.class, () -> examiner.execute(ctx)));
+
+            assertTrue(workers.isShutdown());
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(List.of(new WorkerContext(null, false, null), new WorkerContext(null, false, null)),
+                    new ArrayList<>(contextsAfterTasks));
+            assertNull(ctx.getState("contrasts"));
+            assertNull(ctx.getState("quickRefs"));
+            assertEquals(7L, UserContext.current());
+            assertTrue(UserContext.requiresOwnKey());
+            assertSame(trace, LlmTraceCollector.current());
+        } finally {
+            workers.shutdownNow();
+            UserContext.clear();
+            LlmTraceCollector.clear();
+        }
+    }
+
+    private record WorkerContext(Long userId, boolean ownKeyRequired, LlmTraceCollector trace) {}
+
+    @Test
+    void propagatesUserContextAndTraceIntoWorkerThreads() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        LlmSupport llmSupport = mock(LlmSupport.class);
+        QuickRefBuilder quickRefBuilder = mock(QuickRefBuilder.class);
+        var candidate = new QuickRefBuilder.Candidate("候选项内容足够长。", "LECTURE_PAGE", locator(1));
+        when(quickRefBuilder.candidates(List.of(1L))).thenReturn(List.of(candidate));
+        LlmTraceCollector trace = LlmTraceCollector.start("EXAMINER");
+        AtomicBoolean propagated = new AtomicBoolean(false);
+        Thread mainThread = Thread.currentThread();
+        when(llmSupport.completeJson(anyString())).thenAnswer(call -> {
+            if (Thread.currentThread() != mainThread) {
+                propagated.set(Long.valueOf(7L).equals(UserContext.current())
+                        && UserContext.requiresOwnKey()
+                        && LlmTraceCollector.current() == trace);
+            }
+            return objectMapper.readTree("{\"picks\":[]}");
+        });
+        UserContext.set(7L, true);
+        try {
+            HarnessContext ctx = new HarnessContext("run-test", List.of(1L), false);
+
+            new ExaminerAgent(llmSupport, mock(EvidenceValidator.class), quickRefBuilder).execute(ctx);
+
+            assertTrue(propagated.get());
+            assertEquals(Long.valueOf(7L), UserContext.current());
+            assertTrue(UserContext.requiresOwnKey());
+            assertEquals(trace, LlmTraceCollector.current());
+        } finally {
+            LlmTraceCollector.clear();
+            UserContext.clear();
+        }
     }
 
     private static Map<String, Object> point(String name, Integer... pages) {
