@@ -64,9 +64,14 @@ describe('LandingPage', () => {
     expect(noticeLink).toHaveAttribute('href', 'https://github.com/meowmeowloong/sujistudyAi');
     expect(noticeLink).toHaveAttribute('target', '_blank');
 
+    const icpLink = screen.getByRole('link', { name: '皖ICP备2026046838号-1' });
+    expect(icpLink).toHaveAttribute('href', 'https://beian.miit.gov.cn/');
+    expect(icpLink).toBeVisible();
+
     unmount();
     render(<LandingPage onLogin={vi.fn()} onEnter={vi.fn()} deployMode="local" />);
     expect(screen.queryByRole('region', { name: '演示站说明' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '皖ICP备2026046838号-1' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /在 GitHub 上查看源码/ })).toBeVisible();
   });
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FocusEvent, MouseEvent } from 'react';
-import { BookOpen, LibraryBig, LogOut, MessageCircle, PanelLeft, Plus, Settings2, Shield } from 'lucide-react';
+import { BookOpen, ChevronRight, LibraryBig, LogOut, MessageCircle, PanelLeft, Plus, Settings2, Shield } from 'lucide-react';
 import type { AssistantSessionSummary } from '../api';
 import { assistantPath, followLink } from '../lib/assistantLinks';
 
@@ -35,6 +35,7 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
   const rail = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<number | null>(null);
+  const submenuTimer = useRef<number | null>(null);
   const [mode, setMode] = useState<'closed' | 'open' | 'pinned'>('closed');
   const [assistantExpanded, setAssistantExpanded] = useState(false);
   const open = mode !== 'closed' || !!keepOpen;
@@ -44,6 +45,12 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
     if (closeTimer.current === null) return;
     window.clearTimeout(closeTimer.current);
     closeTimer.current = null;
+  }, []);
+
+  const cancelSubmenuClose = useCallback(() => {
+    if (submenuTimer.current === null) return;
+    window.clearTimeout(submenuTimer.current);
+    submenuTimer.current = null;
   }, []);
 
   useEffect(() => {
@@ -57,6 +64,8 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
         toggle.current?.focus({ preventScroll: true });
       }
       cancelClose();
+      cancelSubmenuClose();
+      setAssistantExpanded(false);
       setMode('closed');
     }
 
@@ -64,8 +73,9 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
     return () => {
       document.removeEventListener('keydown', handleEscape);
       cancelClose();
+      cancelSubmenuClose();
     };
-  }, [cancelClose]);
+  }, [cancelClose, cancelSubmenuClose]);
 
   function expand() {
     cancelClose();
@@ -74,6 +84,8 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
 
   function close() {
     cancelClose();
+    cancelSubmenuClose();
+    setAssistantExpanded(false);
     setMode((current) => current === 'pinned' ? current : 'closed');
   }
 
@@ -123,18 +135,34 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
       <span className="rail-label">复习笔记</span>
       {noteCount !== undefined && <span id={`${id}-notes`} className="rail-count">{noteCount}</span>}
     </button>
-    {assistant && <>
+    {assistant && <div className="rail-assistant-anchor"
+      onMouseEnter={() => {
+        if (!open || window.matchMedia(clickToOpen).matches) return;
+        cancelSubmenuClose();
+        setAssistantExpanded(true);
+      }}
+      onMouseLeave={() => {
+        if (window.matchMedia(clickToOpen).matches) return;
+        cancelSubmenuClose();
+        submenuTimer.current = window.setTimeout(() => {
+          submenuTimer.current = null;
+          setAssistantExpanded(false);
+        }, 120);
+      }}>
       <button type="button" aria-label="AI 助手" title="AI 助手" aria-controls={`${id}-assistant`}
         aria-expanded={open && assistantExpanded} aria-current={!adminOpen && view === 'assistant' ? 'page' : undefined}
         onClick={() => {
           expand();
-          setAssistantExpanded(!assistantExpanded);
+          cancelSubmenuClose();
+          setAssistantExpanded((current) => !current);
           if (!assistantExpanded) onSelectView('assistant');
         }}>
         <MessageCircle size={18} aria-hidden="true" />
         <span className="rail-label">AI 助手</span>
+        <ChevronRight size={14} aria-hidden="true" className="rail-submenu-arrow" />
       </button>
-      <div id={`${id}-assistant`} className="rail-assistant" hidden={!open || !assistantExpanded}>
+      <div id={`${id}-assistant`} className="rail-assistant glass" role="region" aria-label="对话历史"
+        hidden={!open || !assistantExpanded}>
         <button type="button" className="rail-new-session" disabled={assistant.creating}
           onClick={(event) => assistant.onNew(event.currentTarget)}>
           <Plus size={15} aria-hidden="true" />新建会话
@@ -153,7 +181,7 @@ export default function FloatingRail({ view, onSelectView, materialCount, noteCo
           </li>)}
         </ul>}
       </div>
-    </>}
+    </div>}
     {isAdmin && <button type="button" title="管理后台" aria-label="管理后台（侧栏）" aria-pressed={!!adminOpen}
       aria-current={adminOpen ? 'page' : undefined} onClick={onToggleAdmin}>
       <Shield size={18} aria-hidden="true" />

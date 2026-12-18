@@ -134,5 +134,8 @@ export default function LandingPage({ onLogin, onEnter, deployMode }: {
         在 GitHub 上查看源码
       </a>
     </footer>
+    {deployMode === 'cloud' && <div className="landing-icp" aria-label="网站备案信息">
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">皖ICP备2026046838号-1</a>
+    </div>}
   </div>;
 }

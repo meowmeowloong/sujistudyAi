@@ -209,4 +209,32 @@ describe('浮动侧栏', () => {
     expect(props.onOpenSettings).toHaveBeenCalledOnce();
     expect(props.onLogout).toHaveBeenCalledOnce();
   });
+
+  it('AI 助手对话历史放在二级菜单中，离开侧栏收起后不会在下次悬停时顶开主菜单', () => {
+    vi.useFakeTimers();
+    render(<FloatingRail {...railProps()} assistant={{
+      sessions: [{ sessionId: 's-1', title: 'TCP 拥塞控制', runId: 'run-1', runTitle: '计网复习', messageCount: 2, createdAt: '', updatedAt: '' }],
+      activeId: null,
+      loading: false,
+      creating: false,
+      onSelect: vi.fn(),
+      onNew: vi.fn(),
+    }} />);
+    const rail = navigation();
+    const assistantBtn = within(rail).getByRole('button', { name: 'AI 助手' });
+    fireEvent.mouseEnter(rail);
+    fireEvent.click(assistantBtn);
+    const submenu = within(rail).getByRole('region', { name: '对话历史' });
+    expect(submenu).toBeVisible();
+    expect(submenu).toHaveClass('rail-assistant');
+
+    fireEvent.mouseLeave(rail);
+    act(() => { vi.advanceTimersByTime(140); });
+    expect(rail).toHaveAttribute('data-open', 'false');
+
+    fireEvent.mouseEnter(rail);
+    expect(rail).toHaveAttribute('data-open', 'true');
+    expect(assistantBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(submenu).not.toBeVisible();
+  });
 });
