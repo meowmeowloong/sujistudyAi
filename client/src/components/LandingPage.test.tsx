@@ -48,13 +48,14 @@ describe('LandingPage', () => {
       .toBe(screen.getByRole('complementary', { name: '浮动侧栏' }));
   });
 
-  it('云端模式展示演示站说明与 GitHub 链接，本地模式不展示说明', () => {
+  it('云端模式展示演示站说明与 GitHub 链接，仅配置备案号时展示备案信息，本地模式均不展示', () => {
     const { unmount } = render(<LandingPage onLogin={vi.fn()} onEnter={vi.fn()} deployMode="cloud" />);
 
     const notice = screen.getByRole('region', { name: '演示站说明' });
     expect(notice).toBeVisible();
     expect(within(notice).getByText(/仅作演示体验/)).toBeVisible();
     expect(within(notice).getByText(/不限额、不限期的 API Key/)).toBeVisible();
+    expect(screen.queryByLabelText('网站备案信息')).not.toBeInTheDocument();
 
     const link = screen.getByRole('link', { name: /在 GitHub 上查看源码/ });
     expect(link).toHaveAttribute('href', 'https://github.com/meowmeowloong/sujistudyAi');
@@ -64,14 +65,18 @@ describe('LandingPage', () => {
     expect(noticeLink).toHaveAttribute('href', 'https://github.com/meowmeowloong/sujistudyAi');
     expect(noticeLink).toHaveAttribute('target', '_blank');
 
-    const icpLink = screen.getByRole('link', { name: '皖ICP备2026046838号-1' });
+    unmount();
+    const withIcp = render(
+      <LandingPage onLogin={vi.fn()} onEnter={vi.fn()} deployMode="cloud" icpNumber="京ICP备00000000号-1" />,
+    );
+    const icpLink = screen.getByRole('link', { name: '京ICP备00000000号-1' });
     expect(icpLink).toHaveAttribute('href', 'https://beian.miit.gov.cn/');
     expect(icpLink).toBeVisible();
+    withIcp.unmount();
 
-    unmount();
-    render(<LandingPage onLogin={vi.fn()} onEnter={vi.fn()} deployMode="local" />);
+    render(<LandingPage onLogin={vi.fn()} onEnter={vi.fn()} deployMode="local" icpNumber="京ICP备00000000号-1" />);
     expect(screen.queryByRole('region', { name: '演示站说明' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '皖ICP备2026046838号-1' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('网站备案信息')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /在 GitHub 上查看源码/ })).toBeVisible();
   });
 

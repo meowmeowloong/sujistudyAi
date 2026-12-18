@@ -12,7 +12,7 @@ import { errorMessage } from './lib/formatters';
 type SetupState =
   | { phase: 'checking' }
   | { phase: 'needed'; status: SetupStatus }
-  | { phase: 'ready'; deployMode?: SetupStatus['deployMode'] };
+  | { phase: 'ready'; deployMode?: SetupStatus['deployMode']; icpNumber?: string };
 
 const Workspace = lazy(() => import('./components/Workspace'));
 
@@ -51,8 +51,9 @@ function LoginDialog({ notice, onClearNotice, onClose }: {
   </dialog>;
 }
 
-function SignedOut({ deployMode, notice, onClearNotice }: {
+function SignedOut({ deployMode, icpNumber, notice, onClearNotice }: {
   deployMode?: SetupStatus['deployMode'];
+  icpNumber?: string;
   notice: string;
   onClearNotice: () => void;
 }) {
@@ -86,7 +87,7 @@ function SignedOut({ deployMode, notice, onClearNotice }: {
   }
 
   return <>
-    <LandingPage onLogin={openLogin} onEnter={openLogin} deployMode={deployMode} />
+    <LandingPage onLogin={openLogin} onEnter={openLogin} deployMode={deployMode} icpNumber={icpNumber} />
     {open && <LoginDialog notice={notice} onClearNotice={onClearNotice} onClose={closeLogin} />}
   </>;
 }
@@ -150,7 +151,7 @@ export default function App() {
       if (status?.initialized === false) {
         setSetupState({ phase: 'needed', status });
       } else {
-        setSetupState({ phase: 'ready', deployMode: status?.deployMode });
+        setSetupState({ phase: 'ready', deployMode: status?.deployMode, icpNumber: status?.icpNumber });
       }
     }).catch(() => {
       if (!controller.signal.aborted) setSetupState({ phase: 'ready' });
@@ -180,7 +181,7 @@ export default function App() {
         initialStatus={setupState.status}
         onCompleted={({ config }) => {
           setAuthNotice('');
-          setSetupState({ phase: 'ready', deployMode: config.deployMode });
+          setSetupState({ phase: 'ready', deployMode: config.deployMode, icpNumber: setupState.status.icpNumber });
         }}
         onAlreadyInitialized={() => setSetupState({ phase: 'checking' })}
       />
@@ -190,6 +191,7 @@ export default function App() {
   return <ToastProvider key={getSessionKey()}>
     {token
       ? <Session token={token} onAccountDisabled={handleAccountDisabled} />
-      : <SignedOut deployMode={setupState.deployMode} notice={authNotice} onClearNotice={() => setAuthNotice('')} />}
+      : <SignedOut deployMode={setupState.deployMode} icpNumber={setupState.icpNumber} notice={authNotice}
+          onClearNotice={() => setAuthNotice('')} />}
   </ToastProvider>;
 }

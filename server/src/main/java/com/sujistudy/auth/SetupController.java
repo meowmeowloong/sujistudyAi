@@ -8,6 +8,8 @@ import com.sujistudy.llm.LlmConfigService;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.mapper.SystemSettingsMapper;
 import com.sujistudy.mapper.UserMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -38,6 +40,7 @@ public class SetupController {
     private final TokenService tokens;
     private final AuthConfigService authConfig;
     private final LlmConfigService llmConfigs;
+    private final String icpNumber;
 
     public SetupController(SystemSettingsMapper settingsMapper,
                            UserMapper users,
@@ -45,12 +48,24 @@ public class SetupController {
                            TokenService tokens,
                            AuthConfigService authConfig,
                            LlmConfigService llmConfigs) {
+        this(settingsMapper, users, hasher, tokens, authConfig, llmConfigs, "");
+    }
+
+    @Autowired
+    public SetupController(SystemSettingsMapper settingsMapper,
+                           UserMapper users,
+                           PasswordHasher hasher,
+                           TokenService tokens,
+                           AuthConfigService authConfig,
+                           LlmConfigService llmConfigs,
+                           @Value("${SUJISTUDY_ICP_NUMBER:}") String icpNumber) {
         this.settingsMapper = settingsMapper;
         this.users = users;
         this.hasher = hasher;
         this.tokens = tokens;
         this.authConfig = authConfig;
         this.llmConfigs = llmConfigs;
+        this.icpNumber = icpNumber == null ? "" : icpNumber.strip();
     }
 
     @GetMapping("/status")
@@ -62,7 +77,8 @@ public class SetupController {
                 current.registrationMode(),
                 current.allowedEmailDomains(),
                 current.defaultDailyQuota(),
-                current.emailVerifyEnabled()
+                current.emailVerifyEnabled(),
+                icpNumber
         );
     }
 
@@ -212,10 +228,18 @@ public class SetupController {
             String registrationMode,
             List<String> allowedEmailDomains,
             int defaultDailyQuota,
-            boolean emailVerifyEnabled) {
+            boolean emailVerifyEnabled,
+            String icpNumber) {
         public SetupStatusResponse(boolean initialized, String deployMode, String registrationMode,
                                    List<String> allowedEmailDomains, int defaultDailyQuota) {
-            this(initialized, deployMode, registrationMode, allowedEmailDomains, defaultDailyQuota, false);
+            this(initialized, deployMode, registrationMode, allowedEmailDomains, defaultDailyQuota, false, "");
+        }
+
+        public SetupStatusResponse(boolean initialized, String deployMode, String registrationMode,
+                                   List<String> allowedEmailDomains, int defaultDailyQuota,
+                                   boolean emailVerifyEnabled) {
+            this(initialized, deployMode, registrationMode, allowedEmailDomains, defaultDailyQuota,
+                    emailVerifyEnabled, "");
         }
     }
 

@@ -29,13 +29,15 @@ const features = [
   },
 ];
 
-export default function LandingPage({ onLogin, onEnter, deployMode }: {
+export default function LandingPage({ onLogin, onEnter, deployMode, icpNumber }: {
   /** Receives the button that triggered the action so a dialog can return focus to it. */
   onLogin: (trigger: HTMLButtonElement) => void;
   onEnter: (trigger: HTMLButtonElement) => void;
   deployMode?: 'local' | 'cloud';
+  icpNumber?: string;
 }) {
   const stars = useGitHubStars(repositorySlug);
+  const trimmedIcp = icpNumber?.trim();
   return <div className="landing-page paper-bg">
     {/* 登录与进入按钮都把触发按钮交给调用方，弹窗关闭后焦点回到原按钮。 */}
     <div className="landing-aura" aria-hidden="true" />
@@ -134,8 +136,8 @@ export default function LandingPage({ onLogin, onEnter, deployMode }: {
         在 GitHub 上查看源码
       </a>
     </footer>
-    {deployMode === 'cloud' && <div className="landing-icp" aria-label="网站备案信息">
-      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">皖ICP备2026046838号-1</a>
+    {deployMode === 'cloud' && trimmedIcp && <div className="landing-icp" aria-label="网站备案信息">
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">{trimmedIcp}</a>
     </div>}
   </div>;
 }

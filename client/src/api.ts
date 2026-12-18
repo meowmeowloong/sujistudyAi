@@ -62,6 +62,7 @@ export interface SetupStatus {
   allowedEmailDomains: string[];
   defaultDailyQuota: number;
   emailVerifyEnabled?: boolean;
+  icpNumber?: string;
 }
 
 export interface SetupInitializePayload {

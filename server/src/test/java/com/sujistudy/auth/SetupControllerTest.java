@@ -56,7 +56,20 @@ class SetupControllerTest {
                 .andExpect(jsonPath("$.registrationMode").value("open"))
                 .andExpect(jsonPath("$.allowedEmailDomains[0]").value("jlu.edu.cn"))
                 .andExpect(jsonPath("$.defaultDailyQuota").value(20))
-                .andExpect(jsonPath("$.emailVerifyEnabled").value(false));
+                .andExpect(jsonPath("$.emailVerifyEnabled").value(false))
+                .andExpect(jsonPath("$.icpNumber").value(""));
+    }
+
+    @Test
+    void statusExposesConfiguredIcpNumberOnlyWhenProvided() throws Exception {
+        var controller = new SetupController(
+                settingsMapper, users, hasher, tokens, authConfig, llmConfigs, "  京ICP备00000000号-1  ");
+        MockMvc customMvc = MockMvcBuilders.standaloneSetup(controller)
+                .addFilters(new AuthFilter(tokens, authConfig, users))
+                .build();
+        customMvc.perform(get("/api/setup/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.icpNumber").value("京ICP备00000000号-1"));
     }
 
     @Test
