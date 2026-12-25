@@ -185,6 +185,7 @@ function configureWindowNavigation(window) {
 }
 
 function createMainWindow() {
+  const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -193,6 +194,7 @@ function createMainWindow() {
     title: '速吉学习 SujiStudyAI',
     backgroundColor: '#f4f7fa',
     autoHideMenuBar: true,
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -220,6 +222,7 @@ function startBackend(paths, port, dataDir) {
     dataDir,
     ipcToken,
     clientDistDir: paths.clientDistDir,
+    appVersion: app.getVersion(),
   });
 
   backendProcess = spawn(spec.command, spec.args, {

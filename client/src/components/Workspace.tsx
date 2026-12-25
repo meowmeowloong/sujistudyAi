@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, Minimize2, Shield, Sparkles, UserRound } from 'lucide-react';
-import { getToken, listMaterials, listNotes, loadSamplePack, me, setToken, startRun } from '../api';
-import type { Material, ModelCapability, NoteSummary, PackEvidence, PackView, UserProfile } from '../api';
+import { checkAppUpdate, getToken, listMaterials, listNotes, loadSamplePack, me, setToken, startRun } from '../api';
+import type { Material, ModelCapability, NoteSummary, PackEvidence, PackView, UpdateCheckResult, UserProfile } from '../api';
 import AssistantPanel from '../AssistantPanel';
 import { assistantPath, followLink, readAssistantPath, readStudyTarget, studyPath } from '../lib/assistantLinks';
 import { errorMessage, requestFailure } from '../lib/formatters';
@@ -23,7 +23,18 @@ import RunProgress from './RunProgress';
 import ThemeToggle from './ThemeToggle';
 import { useToast } from './Toast';
 import { Brand, RequestNotice, Skeleton } from './Ui';
+import UpdateBanner from './UpdateBanner';
 import VideoSummaryModal from './VideoSummaryModal';
+
+const DISMISSED_UPDATE_KEY = 'sujistudy.update.dismissed';
+
+function readDismissedUpdate(): string | null {
+  try {
+    return window.localStorage.getItem(DISMISSED_UPDATE_KEY);
+  } catch {
+    return null;
+  }
+}
 
 export default function Workspace({ profile, token, deployMode }: {
   profile: UserProfile;
@@ -38,6 +49,8 @@ export default function Workspace({ profile, token, deployMode }: {
   const [profileState, setProfileState] = useState(profile);
   const [adminOpen, setAdminOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(readDismissedUpdate);
   const [settings, setSettings] = useState<{ slot: ModelCapability; fromRail: boolean } | null>(null);
   const [materials, setMaterials] = useState<Material[]>([]);
   const [materialCount, setMaterialCount] = useState(0);
@@ -164,6 +177,26 @@ export default function Workspace({ profile, token, deployMode }: {
       startRequest.current = null;
     };
   }, [refreshMaterials]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => checkAppUpdate(false, controller.signal)).then((info) => {
+      if (!controller.signal.aborted && info) setUpdateInfo(info);
+    }).catch(() => {
+      // 更新检测失败时静默忽略，不阻塞正常使用。
+    });
+    return () => controller.abort();
+  }, []);
+
+  const dismissUpdate = (version: string | null) => {
+    if (!version) return;
+    setDismissedUpdate(version);
+    try {
+      window.localStorage.setItem(DISMISSED_UPDATE_KEY, version);
+    } catch {
+      // 忽略本地存储写入异常。
+    }
+  };
 
   const restoreLocation = useCallback(() => {
     const assistantSession = readAssistantPath();
@@ -486,7 +519,8 @@ export default function Workspace({ profile, token, deployMode }: {
         setToken(null);
       }} />
     <ModelSettings open={settings !== null} initialSlot={settings?.slot} quotaLimit={quota.limit} quotaUnlimited={!!quota.unlimited}
-      deployMode={deployMode} onDismiss={() => setSettings(null)} onConfigChanged={refreshProfile} />
+      deployMode={deployMode} updateInfo={updateInfo} onUpdateInfoChange={setUpdateInfo}
+      onDismiss={() => setSettings(null)} onConfigChanged={refreshProfile} />
 
     <main id="workspace-content" ref={content} tabIndex={-1}
       className={`workbench paper-bg workbench--${assistantPage ? 'assistant' : adminOpen ? 'admin' : view}${previewOpen ? ' has-preview' : ''}`}>
@@ -513,6 +547,10 @@ export default function Workspace({ profile, token, deployMode }: {
         </div>
       )}
       <div className="workspace-body glass" hidden={(canManageAdmin && adminOpen) || assistantPage}>
+        {updateInfo?.hasUpdate && updateInfo.latestVersion && dismissedUpdate !== updateInfo.latestVersion && (
+          <UpdateBanner update={updateInfo} deployMode={deployMode}
+            onDismiss={() => dismissUpdate(updateInfo.latestVersion)} />
+        )}
         {profileState.hasChatModel === false && !bannerDismissed && (
           <div className="model-banner" role="status">
             <div className="model-banner-text">

@@ -3431,6 +3431,31 @@ button.upload-quick-pill[aria-pressed="true"] {
   min-width: 0;
 }
 .model-banner-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-inline-start: auto; }
+.update-banner {
+  border-color: var(--hair-on-glass);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.update-banner .button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: .2rem .78rem;
+  border-radius: 999px;
+  font-size: .82rem;
+  font-weight: 560;
+  text-decoration: none;
+}
+.update-banner .button-link.primary {
+  background: var(--accent);
+  color: #fff;
+}
+.update-banner .button-link.quiet {
+  color: var(--accent-strong);
+  background: rgb(var(--glass-tint) / var(--glass-thin));
+  border: 1px solid var(--hair-on-glass);
+}
 
 .admin-console { display: grid; gap: 1.15rem; min-width: 0; }
 .admin-header { margin-block-end: 0; }
@@ -4147,6 +4172,19 @@ button.desktop-provider-pill:not(:disabled):hover {
   display: flex;
   align-items: flex-start;
   gap: .4rem;
+}
+.settings-update { margin-top: .85rem; }
+.settings-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.settings-update-head h3 { margin: 0; font-size: .92rem; }
+.settings-update-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
 }
 
 /* 复习笔记知识导图 */

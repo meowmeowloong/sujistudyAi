@@ -5,6 +5,7 @@ import {
   CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, LoaderCircle, RefreshCw, Settings2, Sparkles, X,
 } from 'lucide-react';
 import {
+  checkAppUpdate,
   claimDesktopTrial,
   deleteModelSlotConfig,
   getDesktopFfmpegStatus,
@@ -16,8 +17,9 @@ import {
   testModelSlotConfig,
 } from '../api';
 import type {
-  DesktopStatus, FfmpegStatus, ModelCapability, ModelConnectivityResult, ModelSlotPayload,
+  DesktopStatus, FfmpegStatus, ModelCapability, ModelConnectivityResult, ModelSlotPayload, UpdateCheckResult,
 } from '../api';
+import { safeReleaseUrl } from './UpdateBanner';
 import { errorMessage } from '../lib/formatters';
 import {
   emptyModelSlot,
@@ -32,13 +34,16 @@ type Action = 'test' | 'save' | 'delete' | 'applyAll';
 type Feedback = { kind: 'success' | 'error'; message: string } | { kind: 'probe'; result: ModelConnectivityResult };
 
 export default function ModelSettings({
-  open = true, initialSlot = 'chat', deployMode, quotaLimit, quotaUnlimited, onDismiss, onConfigChanged,
+  open = true, initialSlot = 'chat', deployMode, quotaLimit, quotaUnlimited, updateInfo, onUpdateInfoChange,
+  onDismiss, onConfigChanged,
 }: {
   open?: boolean;
   initialSlot?: ModelCapability;
   deployMode?: 'local' | 'cloud' | 'desktop';
   quotaLimit: number;
   quotaUnlimited?: boolean;
+  updateInfo?: UpdateCheckResult | null;
+  onUpdateInfoChange?: (info: UpdateCheckResult) => void;
   onDismiss: () => void;
   onConfigChanged?: () => void;
 }) {
@@ -62,6 +67,10 @@ export default function ModelSettings({
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
   const [desktopPending, setDesktopPending] = useState<'claim' | 'install' | null>(null);
   const [desktopFeedback, setDesktopFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+  const [localUpdate, setLocalUpdate] = useState<UpdateCheckResult | null>(updateInfo ?? null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const currentUpdate = localUpdate ?? updateInfo ?? null;
   const slot = slots?.[active];
   const busy = pending !== null;
   const activeAction = pending?.slot === active ? pending.action : null;
@@ -177,6 +186,25 @@ export default function ModelSettings({
       setDesktopFeedback({ kind: 'error', message: errorMessage(cause) || '领取免费体验失败，请稍后重试。' });
     } finally {
       setDesktopPending(null);
+    }
+  }
+
+  useEffect(() => {
+    if (updateInfo) setLocalUpdate(updateInfo);
+  }, [updateInfo]);
+
+  async function runUpdateCheck() {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const result = await checkAppUpdate(true);
+      setLocalUpdate(result);
+      onUpdateInfoChange?.(result);
+    } catch (cause) {
+      setUpdateError(errorMessage(cause) || '检查更新失败，请稍后重试。');
+    } finally {
+      setCheckingUpdate(false);
     }
   }
 
@@ -594,5 +622,41 @@ export default function ModelSettings({
         <p>{feedback.result.message}</p>
       </> : feedback.message}
     </div>}
+    <section className="settings-desktop settings-update glass" aria-labelledby={`${id}-update-title`}>
+      <div className="settings-update-head">
+        <h3 id={`${id}-update-title`}>版本与更新</h3>
+        <button type="button" disabled={checkingUpdate} onClick={() => void runUpdateCheck()}>
+          {checkingUpdate
+            ? <LoaderCircle size={15} aria-hidden="true" className="spin" />
+            : <RefreshCw size={15} aria-hidden="true" />}
+          {checkingUpdate ? '正在检查…' : '检查更新'}
+        </button>
+      </div>
+      <p className="muted">
+        {currentUpdate
+          ? `当前版本 v${currentUpdate.currentVersion} · ${currentUpdate.message ?? (currentUpdate.hasUpdate ? `发现新版本 v${currentUpdate.latestVersion}` : '当前已是最新版本')}`
+          : '点击「检查更新」查看是否有新版本可用。'}
+      </p>
+      {updateError && <p className="settings-probe settings-probe-error" role="alert">{updateError}</p>}
+      {currentUpdate?.hasUpdate && (
+        <div className="settings-desktop-links">
+          {deployMode === 'desktop' && safeReleaseUrl(currentUpdate.installerUrl) && (
+            <a href={safeReleaseUrl(currentUpdate.installerUrl)!} target="_blank" rel="noreferrer">
+              下载安装包 v{currentUpdate.latestVersion}
+            </a>
+          )}
+          {deployMode === 'desktop' && safeReleaseUrl(currentUpdate.portableUrl) && (
+            <a href={safeReleaseUrl(currentUpdate.portableUrl)!} target="_blank" rel="noreferrer">
+              下载便携版
+            </a>
+          )}
+          {safeReleaseUrl(currentUpdate.releaseUrl) && (
+            <a href={safeReleaseUrl(currentUpdate.releaseUrl)!} target="_blank" rel="noreferrer">
+              查看更新日志
+            </a>
+          )}
+        </div>
+      )}
+    </section>
   </dialog>;
 }

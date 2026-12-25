@@ -7,6 +7,7 @@ import com.sujistudy.llm.LlmConfigService;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.mapper.SystemSettingsMapper;
 import com.sujistudy.mapper.UserMapper;
+import com.sujistudy.service.UpdateCheckService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -70,6 +71,29 @@ class SetupControllerTest {
         customMvc.perform(get("/api/setup/status"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.icpNumber").value("京ICP备00000000号-1"));
+    }
+
+    @Test
+    void updateCheckEndpointIsPublicAndDelegatesToService() throws Exception {
+        var controller = new SetupController(settingsMapper, users, hasher, tokens, authConfig, llmConfigs);
+        var updateService = mock(UpdateCheckService.class);
+        when(updateService.check(true)).thenReturn(new UpdateCheckService.UpdateCheckResult(
+                "1.0.19", "1.0.20", true, "UPDATE_AVAILABLE",
+                "https://github.com/meowmeowloong/sujistudyAi/releases/tag/v1.0.20",
+                "https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.20/Setup.exe",
+                null, "2026-12-26T00:00:00Z", "修复问题", "2026-12-26T01:00:00Z", "发现新版本 v1.0.20"
+        ));
+        controller.setUpdateCheckService(updateService);
+        MockMvc customMvc = MockMvcBuilders.standaloneSetup(controller)
+                .addFilters(new AuthFilter(tokens, authConfig, users))
+                .build();
+
+        customMvc.perform(get("/api/setup/update-check").param("force", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasUpdate").value(true))
+                .andExpect(jsonPath("$.status").value("UPDATE_AVAILABLE"))
+                .andExpect(jsonPath("$.currentVersion").value("1.0.19"))
+                .andExpect(jsonPath("$.latestVersion").value("1.0.20"));
     }
 
     @Test

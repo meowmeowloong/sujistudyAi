@@ -38,6 +38,10 @@ server:
   forward-headers-strategy: ${SUJISTUDY_FORWARD_HEADERS_STRATEGY:native}
 
 sujistudy:
+  app:
+    version: ${SUJISTUDY_APP_VERSION:1.0.20}
+    release-repo: ${SUJISTUDY_UPDATE_REPO:meowmeowloong/sujistudyAi}
+    update-check-enabled: ${SUJISTUDY_UPDATE_CHECK_ENABLED:true}
   llm:
     fallback:
       base-url: ${SUJISTUDY_LLM_FALLBACK_BASE_URL:}

@@ -185,6 +185,7 @@ function buildServerLaunchSpec({
   dataDir,
   ipcToken,
   clientDistDir,
+  appVersion,
   extraEnv = {},
   baseEnv = process.env,
 }) {
@@ -194,6 +195,7 @@ function buildServerLaunchSpec({
     staticLocations = `${fileUrl.replace(/\/?$/, '/')},classpath:/static/`;
   }
   const tmpDir = path.join(dataDir, 'tmp');
+  const normalizedVersion = typeof appVersion === 'string' ? appVersion.trim() : '';
 
   return {
     command: javaBin,
@@ -212,6 +214,7 @@ function buildServerLaunchSpec({
     env: {
       ...baseEnv,
       ...extraEnv,
+      ...(normalizedVersion ? { SUJISTUDY_APP_VERSION: normalizedVersion } : {}),
       SUJISTUDY_DESKTOP_DATA_DIR: dataDir,
       SUJISTUDY_DESKTOP_IPC_TOKEN: ipcToken,
       SUJISTUDY_SERVER_ADDRESS: '127.0.0.1',

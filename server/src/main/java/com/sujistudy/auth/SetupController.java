@@ -9,6 +9,7 @@ import com.sujistudy.llm.LlmConfigService;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.mapper.SystemSettingsMapper;
 import com.sujistudy.mapper.UserMapper;
+import com.sujistudy.service.UpdateCheckService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -43,6 +45,7 @@ public class SetupController {
     private final LlmConfigService llmConfigs;
     private final String icpNumber;
     private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
+    private UpdateCheckService updateCheckService;
 
     public SetupController(SystemSettingsMapper settingsMapper,
                            UserMapper users,
@@ -75,6 +78,20 @@ public class SetupController {
         if (localRowLockManager != null) {
             this.localRowLockManager = localRowLockManager;
         }
+    }
+
+    @Autowired(required = false)
+    public void setUpdateCheckService(UpdateCheckService updateCheckService) {
+        this.updateCheckService = updateCheckService;
+    }
+
+    @GetMapping("/update-check")
+    public ResponseEntity<UpdateCheckService.UpdateCheckResult> updateCheck(
+            @RequestParam(defaultValue = "false") boolean force) {
+        UpdateCheckService.UpdateCheckResult result = updateCheckService == null
+                ? UpdateCheckService.disabled("unknown", "更新检测服务未启用")
+                : updateCheckService.check(force);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
     @GetMapping("/status")

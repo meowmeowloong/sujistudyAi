@@ -159,6 +159,7 @@ class AuthFilterTest {
         assertPassesThrough(open, new MockHttpServletRequest("POST", "/api/auth/register/send-code"));
         assertPassesThrough(open, new MockHttpServletRequest("POST", "/api/admin/users"));
         assertPassesThrough(open, new MockHttpServletRequest("GET", "/api/setup/status"));
+        assertPassesThrough(open, new MockHttpServletRequest("GET", "/api/setup/update-check"));
         assertPassesThrough(open, new MockHttpServletRequest("POST", "/api/setup/initialize"));
     }
 

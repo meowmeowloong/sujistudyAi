@@ -15,7 +15,9 @@
   <br />
   <a href="https://sujistudy.kooooong.online/"><strong>线上演示（HTTPS）</strong></a>
   ·
-  <a href="https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.18/SujiStudyAI-Setup-1.0.18.exe"><strong>Windows 桌面端下载（v1.0.18）</strong></a>
+  <a href="https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.20/SujiStudyAI-Setup-1.0.20.exe"><strong>Windows 桌面端下载（v1.0.20）</strong></a>
+  ·
+  <a href="https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.20/SujiStudyAI-1.0.20-win.zip">便携版（ZIP）</a>
   ·
   <a href="https://github.com/meowmeowloong/sujistudyAi/releases">全部版本</a>
   ·
@@ -207,7 +209,7 @@ flowchart LR
 
 ## 快速开始
 
-- **桌面端安装包（Windows x64，推荐个人使用）**：直接前往 [GitHub Releases（v1.0.18）](https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.18/SujiStudyAI-Setup-1.0.18.exe) 下载 `SujiStudyAI-Setup-1.0.18.exe` 安装运行。
+- **桌面端安装包（Windows x64，推荐个人使用）**：直接前往 [GitHub Releases（v1.0.20）](https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.20/SujiStudyAI-Setup-1.0.20.exe) 下载 `SujiStudyAI-Setup-1.0.20.exe` 安装运行；如需免安装解压即用，可下载同版本 [便携版（`SujiStudyAI-1.0.20-win.zip`）](https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.20/SujiStudyAI-1.0.20-win.zip)。
   - **免部署**：内置裁剪 JRE、SQLite 单文件、本地存储与 Lucene 9，打开即可使用，支持离线示例包与免拷贝引用本地视频、PDF、PPT/PPTX、DOC/DOCX、MD、图片及含 `.md` 的 `.zip` 压缩包（≤ 100 MB、≤ 1,000 条目）。
   - **首次运行提示**：安装包暂未配置代码签名证书，Windows 弹出 SmartScreen「Windows 已保护你的电脑」时，依次选择「更多信息 → 仍要运行」。
   - **模型配置**：可一键领取公益体验额度，也可填入硅基流动／智谱／DeepSeek 或本地 Magpie 的 OpenAI 兼容 API Key。
@@ -566,6 +568,7 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 - [x] Electron 桌面端、SQLite 单文件、Lucene 9 检索、公益体验网关、三栏讲义／Markmap 导图／闪卡重练／分支对话与离线示例包（M57–M67）
 - [x] 公益体验网关上线、全类型免拷贝引用、多材料全量编排覆盖、目录整理、统一 `.zip` 格式标签、内嵌图片安全预览与批量 OCR 全链路接入（M68–M79）
 - [x] 桌面端开发模式直启（`npm run dev`）与 `PackService` 考频重算移出长事务修复（M79）
+- [x] 桌面端应用图标与便携版 ZIP 交付、桌面端与 Web 全栈更新检测（v1.0.20）
 - [ ] 通用 ZIP 内容识别与解析（纯 PDF／DOCX／视频包，待评估）
 - [ ] AI 材料类型建议与人工确认（待评估）
 - [ ] 课程论坛与资料分享（后续演进）

@@ -1,6 +1,8 @@
 {
   "name": "sujistudy-desktop",
-  "version": "1.0.18",
+  "version": "1.0.20",
+  "description": "速吉学习 SujiStudyAI 桌面端：将课程录像、讲义、课件与真题对齐成可溯源的复习笔记",
+  "author": "meowmeowloong",
   "private": true,
   "main": "src/main.js",
   "scripts": {
@@ -23,6 +25,7 @@
     },
     "files": [
       "src/**/*",
+      "build/icon.ico",
       "package.json",
       "!test/**"
     ],
@@ -41,22 +44,32 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
         }
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   }
 }

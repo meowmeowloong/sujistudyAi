@@ -65,6 +65,20 @@ export interface SetupStatus {
   icpNumber?: string;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  status: 'UPDATE_AVAILABLE' | 'UP_TO_DATE' | 'DISABLED' | 'UNAVAILABLE';
+  releaseUrl: string | null;
+  installerUrl: string | null;
+  portableUrl: string | null;
+  publishedAt: string | null;
+  releaseNotes: string | null;
+  checkedAt: string;
+  message: string | null;
+}
+
 export interface FfmpegBinaryStatus {
   available: boolean;
   source: string;
@@ -882,6 +896,11 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export function getSetupStatus(signal?: AbortSignal) {
   return request<SetupStatus>('/api/setup/status', { signal, cache: 'no-store' });
+}
+
+export function checkAppUpdate(force = false, signal?: AbortSignal) {
+  const query = force ? '?force=true' : '';
+  return request<UpdateCheckResult>(`/api/setup/update-check${query}`, { signal, cache: 'no-store' });
 }
 
 export function getDesktopStatus(signal?: AbortSignal) {

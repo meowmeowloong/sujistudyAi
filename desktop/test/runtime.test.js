@@ -265,8 +265,9 @@ test('buildServerLaunchSpec builds backend args, static locations and secure env
     dataDir,
     ipcToken: 'ipc-token-value',
     clientDistDir,
+    appVersion: '1.0.19',
     extraEnv: { EXTRA_FLAG: 'yes', SUJISTUDY_SERVER_ADDRESS: '0.0.0.0' },
-    baseEnv: { BASE_FLAG: 'keep', SUJISTUDY_DESKTOP_IPC_TOKEN: 'stale' },
+    baseEnv: { BASE_FLAG: 'keep', SUJISTUDY_DESKTOP_IPC_TOKEN: 'stale', SUJISTUDY_APP_VERSION: '0.9.0' },
   });
 
   assert.equal(spec.command, javaBin);
@@ -290,6 +291,7 @@ test('buildServerLaunchSpec builds backend args, static locations and secure env
 
   assert.equal(spec.env.BASE_FLAG, 'keep');
   assert.equal(spec.env.EXTRA_FLAG, 'yes');
+  assert.equal(spec.env.SUJISTUDY_APP_VERSION, '1.0.19');
   assert.equal(spec.env.SUJISTUDY_DESKTOP_DATA_DIR, dataDir);
   assert.equal(spec.env.SUJISTUDY_DESKTOP_IPC_TOKEN, 'ipc-token-value');
   assert.equal(spec.env.SUJISTUDY_SERVER_ADDRESS, '127.0.0.1');

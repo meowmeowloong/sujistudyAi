@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, listNotes, loadSamplePack, me, saveModelSlotConfig, setToken, startRun } from '../api';
+import { checkAppUpdate, deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, listNotes, loadSamplePack, me, saveModelSlotConfig, setToken, startRun } from '../api';
 import type { Material, NoteSummary, PackView, RunView, UserProfile } from '../api';
 import { copyText } from '../lib/clipboard';
 import { readRecentRuns, rememberRun } from '../lib/storage';
@@ -9,6 +9,7 @@ import Workspace from './Workspace';
 
 vi.mock('../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api')>(),
+  checkAppUpdate: vi.fn(),
   deleteMaterial: vi.fn(),
   getAuthConfig: vi.fn(),
   getLlmConfig: vi.fn(),
@@ -61,6 +62,19 @@ beforeEach(() => {
     { text: '讲解可靠传输', startMs: 0, endMs: 6000 },
   ] });
   vi.mocked(listAdminUsers).mockResolvedValue({ items: [], total: 0, page: 1, size: 20 });
+  vi.mocked(checkAppUpdate).mockResolvedValue({
+    currentVersion: '1.0.19',
+    latestVersion: '1.0.19',
+    hasUpdate: false,
+    status: 'UP_TO_DATE',
+    releaseUrl: null,
+    installerUrl: null,
+    portableUrl: null,
+    publishedAt: null,
+    releaseNotes: null,
+    checkedAt: '2026-12-26T00:00:00Z',
+    message: '当前已是最新版本',
+  });
 });
 
 describe('工作区模型设置与每日额度', () => {

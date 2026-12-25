@@ -139,6 +139,7 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/api/auth/config")
                 || isRegistrationPath(path)
                 || path.equals("/api/setup/status")
+                || path.equals("/api/setup/update-check")
                 || path.equals("/api/setup/initialize")
                 || path.equals("/api/desktop/status")
                 || path.equals("/api/desktop/shutdown")
