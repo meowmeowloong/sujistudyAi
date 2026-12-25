@@ -1,0 +1,37 @@
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 5s
+  rabbitmq:
+    listener:
+      simple:
+        retry:
+          max-attempts: 1
+  datasource:
+    url: jdbc:sqlite:${SUJISTUDY_DESKTOP_DB_PATH:${user.home}/.sujistudy/sujistudy.db}?journal_mode=WAL&synchronous=NORMAL&busy_timeout=5000&foreign_keys=on
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-init-sql: PRAGMA foreign_keys = ON
+  flyway:
+    enabled: false
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+
+server:
+  address: ${SUJISTUDY_SERVER_ADDRESS:127.0.0.1}
+  shutdown: graceful
+
+SUJISTUDY_DEPLOY_MODE: desktop
+SUJISTUDY_TRIAL_GATEWAY_URL: https://sujistudy.kooooong.online/trial-gateway
+SUJISTUDY_TRIAL_CHAT_MODEL: Qwen/Qwen2.5-72B-Instruct
+SUJISTUDY_TRIAL_ASR_MODEL: FunAudioLLM/SenseVoiceSmall
+SUJISTUDY_TRIAL_OCR_MODEL: Qwen/Qwen3-VL-32B-Instruct
+SUJISTUDY_TRIAL_EMBEDDING_MODEL: BAAI/bge-m3
+SUJISTUDY_ASR_CONCURRENCY: 8
+SUJISTUDY_USER_MAX_STORAGE_BYTES: 0
+SUJISTUDY_FFMPEG_DOWNLOAD_URL: https://sujistudy.kooooong.online/downloads/ffmpeg-win64.zip
+SUJISTUDY_FFMPEG_SHA256: 9015dabb30287134b4da11bcb21bda0664feccfa0949947057e69bdf106a1ade

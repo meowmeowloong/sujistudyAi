@@ -23,6 +23,10 @@ public class AssistantSession {
     private String sessionSummary;
     @TableField("summary_up_to_msg_id")
     private Long summaryUpToMsgId;
+    @TableField("parent_session_id")
+    private String parentSessionId;
+    @TableField("branch_up_to_msg_id")
+    private Long branchUpToMsgId;
     @TableField("created_at")
     private LocalDateTime createdAt;
     @TableField("updated_at")
@@ -82,6 +86,22 @@ public class AssistantSession {
 
     public void setSummaryUpToMsgId(Long summaryUpToMsgId) {
         this.summaryUpToMsgId = summaryUpToMsgId;
+    }
+
+    public String getParentSessionId() {
+        return parentSessionId;
+    }
+
+    public void setParentSessionId(String parentSessionId) {
+        this.parentSessionId = parentSessionId;
+    }
+
+    public Long getBranchUpToMsgId() {
+        return branchUpToMsgId;
+    }
+
+    public void setBranchUpToMsgId(Long branchUpToMsgId) {
+        this.branchUpToMsgId = branchUpToMsgId;
     }
 
     public LocalDateTime getCreatedAt() {

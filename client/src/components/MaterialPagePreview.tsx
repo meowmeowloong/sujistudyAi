@@ -99,7 +99,7 @@ export default function MaterialPagePreview({ materialId, initialPage, title, sn
   const current = pageText && pageText.page === page ? pageText.blocks : null;
   const pageTextBody = current && current.length > 0 ? <div className="preview-page-text"
     role="region" aria-label={`第 ${page} 页解析文本`}>
-    {current.map((block, index) => <RichText key={`${block.type}:${index}`} text={block.text} />)}
+    {current.map((block, index) => <RichText key={`${block.type}:${index}`} text={block.text} materialId={materialId} />)}
   </div> : null;
   const imageError = <div className="preview-page-error">
     {pageTextBody ?? (current === null ? <p className="muted" role="status">正在读取第 {page} 页解析文本…</p> : <>

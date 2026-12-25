@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { computeFileFingerprint, fileFingerprintConfig } from './fileFingerprint';
+import { computeFileFingerprint, computeZipFingerprint, fileFingerprintConfig } from './fileFingerprint';
 
 function bytes(size: number, fill = 1) {
   return new Uint8Array(size).fill(fill);
@@ -34,6 +34,16 @@ describe('文件 SHA-256 指纹', () => {
     expect(middleFingerprint).not.toBe(baseFingerprint);
     expect(tailFingerprint).not.toBe(baseFingerprint);
     expect(baseFingerprint).toBe(await computeFileFingerprint(new File([base], 'same.mp4')));
+  });
+
+  it('ZIP 计算全量摘要，相同内容与不同内容可稳定区分', async () => {
+    const first = await computeZipFingerprint(new File(['zip-a'], '资料.zip'));
+    const second = await computeZipFingerprint(new File(['zip-a'], '副本.zip'));
+    const different = await computeZipFingerprint(new File(['zip-b'], '资料.zip'));
+
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toBe(second);
+    expect(first).not.toBe(different);
   });
 
   it('无 WebCrypto 时退回确定性摘要，同一内容保持稳定', async () => {

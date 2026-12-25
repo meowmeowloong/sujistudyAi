@@ -52,12 +52,12 @@ export const modelProviderPresets: readonly ModelProviderPreset[] = [
     baseUrl: 'https://api.siliconflow.cn/v1',
     models: {
       chat: 'Qwen/Qwen2.5-72B-Instruct',
-      asr: 'FunAudioLLM/SenseVoiceSmall',
+      asr: 'XingChenAGI/XingChenASR-Diarize-V3.0',
       ocr: 'Qwen/Qwen2.5-VL-72B-Instruct',
       embedding: 'BAAI/bge-m3',
     },
     freeTierHint: '新用户注册并实名认证赠 14 元额度，部分开源小模型永久免费。',
-    keyUrl: 'https://cloud.siliconflow.cn/account/ak',
+    keyUrl: 'https://cloud.siliconflow.cn/i/HJEAkClz',
   },
   {
     id: 'bigmodel',
@@ -68,8 +68,8 @@ export const modelProviderPresets: readonly ModelProviderPreset[] = [
       ocr: 'glm-4v-flash',
       embedding: 'embedding-3',
     },
-    freeTierHint: 'glm-4-flash 与 glm-4v-flash 长期免费，注册即送新用户资源包。',
-    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    freeTierHint: '通过邀请链接注册智谱开放平台并完成实名认证，双方都能获得 2000 万 GLM-5.3-Flash Tokens 邀请奖励；glm-4-flash 与 glm-4v-flash 长期免费。',
+    keyUrl: 'https://www.bigmodel.cn/invite?icode=aMyt%2BDprP9b1VdaQmZMFfJmwcr074zMJTpgMb8zZZvg%3D',
   },
   {
     id: 'bailian',
@@ -130,7 +130,7 @@ export const modelProviderPresets: readonly ModelProviderPreset[] = [
     baseUrl: 'http://127.0.0.1:3425/v1',
     models: {
       chat: 'xiaomi/mimo-v2.6-flash',
-      asr: 'ctyun/whisper-large-v3',
+      asr: 'siliconflow/XingChenAGI/XingChenASR-Diarize-V3.0',
       ocr: 'ai/xing-vl2.0',
       embedding: 'siliconflow/BAAI/bge-m3',
     },

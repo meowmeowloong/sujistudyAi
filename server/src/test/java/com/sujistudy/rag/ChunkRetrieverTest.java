@@ -118,6 +118,37 @@ class ChunkRetrieverTest {
         verifyNoInteractions(qdrantClient);
     }
 
+    @Test
+    void fallsBackToDatabaseBigramSearchWhenEmbeddingIsUnavailable() {
+        var blockMapper = mock(com.sujistudy.mapper.MaterialBlockMapper.class);
+        var segmentMapper = mock(com.sujistudy.mapper.VideoSegmentMapper.class);
+        var block = new com.sujistudy.entity.MaterialBlock();
+        block.setId(41L);
+        block.setMaterialId(15L);
+        block.setBlockType("PARAGRAPH");
+        block.setPageNo(3);
+        block.setBlockIndex(1);
+        block.setText("数据链路层负责成帧、差错控制与流量控制。");
+        var unrelated = new com.sujistudy.entity.MaterialBlock();
+        unrelated.setId(42L);
+        unrelated.setMaterialId(15L);
+        unrelated.setBlockType("PARAGRAPH");
+        unrelated.setPageNo(4);
+        unrelated.setBlockIndex(2);
+        unrelated.setText("应用层提供 HTTP 与 DNS 服务。");
+        when(blockMapper.selectList(any())).thenReturn(List.of(unrelated, block));
+        when(segmentMapper.selectList(any())).thenReturn(List.of());
+        when(embeddingClient.embed(List.of("数据链路层"))).thenThrow(new RagUnavailableException("429"));
+        retriever.setFallbackMappers(blockMapper, segmentMapper);
+
+        var hits = retriever.retrieve("数据链路层", MATERIAL_IDS);
+
+        assertThat(hits).hasSize(1);
+        assertThat(hits.get(0).sourceId()).isEqualTo(41L);
+        assertThat(hits.get(0).chunkType()).isEqualTo(ChunkType.BLOCK);
+        assertThat(hits.get(0).text()).contains("数据链路层");
+    }
+
     private void givenHits(String question, List<SearchHit> hits) {
         when(embeddingClient.embed(List.of(question))).thenReturn(List.of(VECTOR));
         when(qdrantClient.queryHybrid(eq(VECTOR), any(SparseVector.class), eq(MATERIAL_IDS), anyInt(), anyInt()))

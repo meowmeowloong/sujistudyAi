@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.cache.InMemoryExpiringCache;
 import com.sujistudy.entity.Pack;
 import com.sujistudy.entity.PackPoint;
 import com.sujistudy.entity.PointSupplement;
@@ -23,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -62,13 +64,16 @@ public class SupplementService {
     private final ChatModelFactory models;
     private final LlmSupport llm;
     private final SearchProvider searchProvider;
+    @Nullable
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final PackCache packCache;
+    private final InMemoryExpiringCache memory = new InMemoryExpiringCache(512);
 
     public SupplementService(HarnessOrchestrator orchestrator, PackMapper packs, PackPointMapper points,
                              PointSupplementMapper supplements, QuotaService quota, ChatModelFactory models,
-                             LlmSupport llm, SearchProvider searchProvider, StringRedisTemplate redis, ObjectMapper json,
+                             LlmSupport llm, SearchProvider searchProvider, @Nullable StringRedisTemplate redis,
+                             ObjectMapper json,
                              PackCache packCache) {
         this.orchestrator = orchestrator;
         this.packs = packs;
@@ -146,7 +151,7 @@ public class SupplementService {
     private SearchResult search(String query) {
         String key = cacheKey(query);
         try {
-            String cached = redis.opsForValue().get(key);
+            String cached = redis == null ? memory.get(key) : redis.opsForValue().get(key);
             if (cached != null) {
                 SearchResult result = json.readValue(cached, SearchResult.class);
                 if (result != null) {
@@ -159,7 +164,12 @@ public class SupplementService {
 
         SearchResult result = searchProvider.search(query);
         try {
-            redis.opsForValue().set(key, json.writeValueAsString(result), CACHE_TTL);
+            String data = json.writeValueAsString(result);
+            if (redis == null) {
+                memory.set(key, data, CACHE_TTL);
+            } else {
+                redis.opsForValue().set(key, data, CACHE_TTL);
+            }
         } catch (DataAccessException | JsonProcessingException exception) {
             LOGGER.debug("写入 AI 补充检索缓存失败");
         }

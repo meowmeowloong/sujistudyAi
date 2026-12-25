@@ -5,9 +5,11 @@ import com.sujistudy.harness.RunMessage;
 import com.sujistudy.harness.StartResult;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
+@Profile("!desktop")
 public class HarnessConsumer {
 
     private final HarnessOrchestrator orchestrator;

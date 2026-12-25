@@ -114,6 +114,93 @@ class QuickRefBuilderTest {
                 new QuickRefBuilder(materialMapper, blockMapper).candidates(List.of(14L, 3L)));
     }
 
+    @Test
+    void coversAllLecturesAndVideosFairlyWithoutEarly400CapStarvation() {
+        MaterialMapper materialMapper = mock(MaterialMapper.class);
+        MaterialBlockMapper blockMapper = mock(MaterialBlockMapper.class);
+        com.sujistudy.mapper.VideoSegmentMapper segmentMapper = mock(com.sujistudy.mapper.VideoSegmentMapper.class);
+        com.sujistudy.mapper.VideoFrameMapper frameMapper = mock(com.sujistudy.mapper.VideoFrameMapper.class);
+
+        java.util.List<Long> allIds = java.util.List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
+        for (long id = 1L; id <= 3L; id++) {
+            Material lecture = new Material();
+            lecture.setId(id);
+            lecture.setMaterialType(id == 3L ? MaterialType.SLIDE : MaterialType.LECTURE_PDF);
+            when(materialMapper.selectById(id)).thenReturn(lecture);
+        }
+        for (long id = 4L; id <= 8L; id++) {
+            Material video = new Material();
+            video.setId(id);
+            video.setMaterialType(MaterialType.VIDEO);
+            video.setDurationSec(3600);
+            when(materialMapper.selectById(id)).thenReturn(video);
+        }
+
+        java.util.concurrent.atomic.AtomicInteger docCall = new java.util.concurrent.atomic.AtomicInteger();
+        when(blockMapper.selectList(any())).thenAnswer(call -> {
+            int idx = docCall.getAndIncrement();
+            long mid = idx + 1L;
+            int count = idx == 0 ? 450 : 60;
+            java.util.List<MaterialBlock> blocks = new java.util.ArrayList<>(count);
+            for (int p = 1; p <= count; p++) {
+                MaterialBlock b = new MaterialBlock();
+                if (mid == 3L) {
+                    b.setSlideNo(p);
+                } else {
+                    b.setPageNo(p);
+                }
+                b.setText("材料" + mid + "第" + p + "页定理表示关键概念与性质。");
+                blocks.add(b);
+            }
+            return blocks;
+        });
+
+        java.util.concurrent.atomic.AtomicInteger segCall = new java.util.concurrent.atomic.AtomicInteger();
+        when(segmentMapper.selectList(any())).thenAnswer(call -> {
+            long mid = 4L + segCall.getAndIncrement();
+            java.util.List<com.sujistudy.entity.VideoSegment> segs = new java.util.ArrayList<>();
+            for (int i = 0; i < 40; i++) {
+                com.sujistudy.entity.VideoSegment s = new com.sujistudy.entity.VideoSegment();
+                s.setStartMs(i * 80_000L);
+                s.setEndMs(i * 80_000L + 20_000L);
+                s.setText("视频" + mid + "第" + i + "段核心定义是指重要机制。");
+                segs.add(s);
+            }
+            return segs;
+        });
+        java.util.concurrent.atomic.AtomicInteger frameCall = new java.util.concurrent.atomic.AtomicInteger();
+        when(frameMapper.selectList(any())).thenAnswer(call -> {
+            long mid = 4L + frameCall.getAndIncrement();
+            com.sujistudy.entity.VideoFrame f = new com.sujistudy.entity.VideoFrame();
+            f.setTsMs(3_400_000L);
+            f.setText("视频" + mid + "结尾画面公式表示吞吐率 = 帧长 / 时间。");
+            return List.of(f);
+        });
+
+        QuickRefBuilder builder = new QuickRefBuilder(materialMapper, blockMapper, segmentMapper, frameMapper);
+        List<QuickRefBuilder.Candidate> candidates = builder.candidates(allIds);
+
+        java.util.Set<String> coveredMaterials = new java.util.HashSet<>();
+        java.util.Set<String> firstBatchMaterials = new java.util.HashSet<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            String locator = candidates.get(i).locatorJson();
+            for (Long id : allIds) {
+                if (locator.contains("\"materialId\":" + id + ",")) {
+                    coveredMaterials.add(String.valueOf(id));
+                    if (i < 40) {
+                        firstBatchMaterials.add(String.valueOf(id));
+                    }
+                }
+            }
+        }
+        assertEquals(8, coveredMaterials.size(), "全部 8 份材料都应进入速查候选");
+        assertEquals(8, firstBatchMaterials.size(), "首批 40 条候选应已轮询覆盖全部 8 份材料");
+        assertTrue(candidates.stream().anyMatch(c -> c.content().contains("材料1第450页定理")),
+                "大讲义末页速查候选应被均匀采样保留");
+        assertTrue(candidates.stream().anyMatch(c -> "VIDEO_OCR".equals(c.evType()) && c.content().contains("视频8结尾画面公式")),
+                "长视频末段画面速查候选应被保留");
+    }
+
     private static MaterialBlock pageBlock(String text) {
         MaterialBlock block = new MaterialBlock();
         block.setPageNo(7);

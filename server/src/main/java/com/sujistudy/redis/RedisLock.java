@@ -1,13 +1,16 @@
 package com.sujistudy.redis;
 
+import com.sujistudy.cache.InMemoryExpiringCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,15 +25,23 @@ public class RedisLock {
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             Long.class);
 
+    @Nullable
     private final StringRedisTemplate redis;
+    private final InMemoryExpiringCache memory = new InMemoryExpiringCache(1024);
 
-    public RedisLock(StringRedisTemplate redis) {
+    public RedisLock(@Nullable StringRedisTemplate redis) {
         this.redis = redis;
     }
 
     public Optional<Lease> tryAcquire(String runId) {
         String key = PREFIX + runId;
         String token = UUID.randomUUID().toString();
+        if (redis == null) {
+            if (!memory.setIfAbsent(key, token, Duration.ofMillis(TTL_MILLIS))) {
+                return Optional.empty();
+            }
+            return Optional.of(() -> memory.release(key, token));
+        }
         try {
             Boolean acquired = redis.opsForValue().setIfAbsent(key, token, TTL_MILLIS, TimeUnit.MILLISECONDS);
             if (Boolean.FALSE.equals(acquired)) {
@@ -44,6 +55,10 @@ public class RedisLock {
     }
 
     private void release(String key, String token) {
+        if (redis == null) {
+            memory.release(key, token);
+            return;
+        }
         try {
             redis.execute(RELEASE, List.of(key), token);
         } catch (DataAccessException exception) {

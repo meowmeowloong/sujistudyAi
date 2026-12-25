@@ -15,15 +15,19 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Component
@@ -35,6 +39,8 @@ public class ExaminerAgent implements HarnessAgent {
     private static final int QUICK_REF_BATCH_SIZE = 40;
     private static final int QUICK_REF_BATCH_LIMIT = 15;
     private static final int QUICK_REF_LIMIT = 60;
+    private static final int QUICK_REF_MAX_LIMIT = 120;
+    private static final Pattern MATERIAL_ID_PATTERN = Pattern.compile("\"materialId\"\\s*:\\s*\"?(\\d+)\"?");
 
     private final LlmSupport llmSupport;
     private final EvidenceValidator evidenceValidator;
@@ -91,11 +97,17 @@ public class ExaminerAgent implements HarnessAgent {
         List<Contrast> contrasts = new ArrayList<>();
         if (aligned != null && aligned.size() >= 2) {
             Set<String> seen = new LinkedHashSet<>();
-            List<Map<String, Object>> points = aligned.subList(0, Math.min(CONTRAST_POINT_LIMIT, aligned.size()));
             List<ClaimBatch> batches = (List<ClaimBatch>) ctx.getState("batches");
             // Writer 的初次生成和重写都保留 aligned 的考点顺序。
-            List<NoteClaim> notes = batches == null ? List.of() : batches.stream()
-                    .flatMap(batch -> batch.claims().stream()).limit(points.size()).toList();
+            List<NoteClaim> allNotes = batches == null ? List.of() : batches.stream()
+                    .flatMap(batch -> batch.claims().stream()).toList();
+            List<Integer> selectedIndexes = selectContrastPointIndexes(aligned, CONTRAST_POINT_LIMIT);
+            List<Map<String, Object>> points = new ArrayList<>(selectedIndexes.size());
+            List<NoteClaim> notes = new ArrayList<>(selectedIndexes.size());
+            for (int index : selectedIndexes) {
+                points.add(aligned.get(index));
+                notes.add(index < allNotes.size() ? allNotes.get(index) : null);
+            }
             collect(points, notes, "输出 8 到 10 组。", seen, contrasts);
             LOGGER.info("易错辨析首轮产出 {} 组", contrasts.size());
             if (contrasts.size() < CONTRAST_TARGET) {
@@ -142,14 +154,82 @@ public class ExaminerAgent implements HarnessAgent {
         }
     }
 
+    private static List<Integer> selectContrastPointIndexes(List<Map<String, Object>> aligned, int limit) {
+        if (aligned.size() <= limit) {
+            List<Integer> all = new ArrayList<>(aligned.size());
+            for (int i = 0; i < aligned.size(); i++) {
+                all.add(i);
+            }
+            return all;
+        }
+        Map<String, List<Integer>> groups = new LinkedHashMap<>();
+        for (int i = 0; i < aligned.size(); i++) {
+            Map<String, Object> point = aligned.get(i);
+            String materialKey = primaryMaterialId(point);
+            String sectionKey = Objects.toString(point.get("section"), "");
+            String groupKey = materialKey + "|" + sectionKey;
+            groups.computeIfAbsent(groupKey, ignored -> new ArrayList<>()).add(i);
+        }
+        List<List<Integer>> bucketList = new ArrayList<>(groups.values());
+        int[] cursors = new int[bucketList.size()];
+        List<Integer> selected = new ArrayList<>(limit);
+        while (selected.size() < limit) {
+            boolean progressed = false;
+            for (int i = 0; i < bucketList.size() && selected.size() < limit; i++) {
+                List<Integer> bucket = bucketList.get(i);
+                if (cursors[i] < bucket.size()) {
+                    selected.add(bucket.get(cursors[i]++));
+                    progressed = true;
+                }
+            }
+            if (!progressed) {
+                break;
+            }
+        }
+        selected.sort(Integer::compareTo);
+        return selected;
+    }
+
+    private static String primaryMaterialId(Map<String, Object> point) {
+        List<Map<String, String>> evs = evidenceOf(point);
+        for (Map<String, String> ev : evs) {
+            String materialId = ev.get("materialId");
+            if (materialId != null && !materialId.isBlank()) {
+                return materialId;
+            }
+            String fromLocator = extractMaterialId(ev.get("locatorJson"));
+            if (!fromLocator.isEmpty()) {
+                return fromLocator;
+            }
+        }
+        return "";
+    }
+
+    private static String extractMaterialId(String locatorJson) {
+        if (locatorJson == null || locatorJson.isBlank()) {
+            return "";
+        }
+        Matcher matcher = MATERIAL_ID_PATTERN.matcher(locatorJson);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
     private List<QuickRefBuilder.Candidate> selectQuickRefs(List<QuickRefBuilder.Candidate> candidates) {
+        Set<String> distinctMaterials = new HashSet<>();
+        for (QuickRefBuilder.Candidate candidate : candidates) {
+            String matId = extractMaterialId(candidate.locatorJson());
+            if (!matId.isEmpty()) {
+                distinctMaterials.add(matId);
+            }
+        }
+        int effectiveLimit = Math.min(QUICK_REF_MAX_LIMIT,
+                Math.max(QUICK_REF_LIMIT, distinctMaterials.size() * 8));
         List<QuickRefBuilder.Candidate> quickRefs = new ArrayList<>();
         Map<String, Integer> countsByLocator = new HashMap<>();
-        for (int start = 0; start < candidates.size() && quickRefs.size() < QUICK_REF_LIMIT;
+        for (int start = 0; start < candidates.size() && quickRefs.size() < effectiveLimit;
              start += QUICK_REF_BATCH_SIZE) {
             int end = Math.min(start + QUICK_REF_BATCH_SIZE, candidates.size());
             StringBuilder prompt = new StringBuilder("""
-                    以下是从讲义切出的候选句。只挑选真正适合考前速查表的定义、定理、公式和关键结论。
+                    以下是从讲义、课件与课程录像切出的候选句。只挑选真正适合考前速查表的定义、定理、公式和关键结论。
                     排除例题计算步骤、习题、目录、口水话和残缺半句。每批最多挑选 %d 条。
                     以数字序号开头的操作步骤、含有 cwnd 或 ssthresh 的例题推导、只有计算过程的句子一律不选。
                     候选必须能脱离上下文独立看懂；缺少主语、以「描述」开头、只有一个公式没有解释的句子不选；同一概念只保留一条最完整的。
@@ -174,7 +254,7 @@ public class ExaminerAgent implements HarnessAgent {
                         quickRefs.add(candidate);
                         countsByLocator.put(locator, count + 1);
                     }
-                    if (picked.size() == QUICK_REF_BATCH_LIMIT || quickRefs.size() == QUICK_REF_LIMIT) {
+                    if (picked.size() == QUICK_REF_BATCH_LIMIT || quickRefs.size() == effectiveLimit) {
                         break;
                     }
                 }
@@ -195,7 +275,8 @@ public class ExaminerAgent implements HarnessAgent {
                     """);
         for (int i = 0; i < points.size(); i++) {
             Map<String, Object> point = points.get(i);
-            String conclusion = i < notes.size() ? notes.get(i).conclusion() : null;
+            NoteClaim note = i < notes.size() ? notes.get(i) : null;
+            String conclusion = note == null ? null : note.conclusion();
             prompt.append("编号 ").append(i).append(" | ").append(point.get("section"))
                     .append(" | ").append(point.get("point")).append(" | ")
                     .append(conclusion == null || conclusion.isBlank() ? "无" : truncate(conclusion, 120).replaceAll("\\R", " "))
@@ -248,7 +329,8 @@ public class ExaminerAgent implements HarnessAgent {
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < notes.size(); i++) {
             Map<String, Object> point = points.get(i);
-            String conclusion = notes.get(i).conclusion();
+            NoteClaim note = notes.get(i);
+            String conclusion = note == null ? null : note.conclusion();
             if (!(point.get("point") instanceof String name) || conclusion == null) {
                 continue;
             }

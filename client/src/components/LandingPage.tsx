@@ -1,8 +1,9 @@
-import { ArrowRight, BookOpen, CloudUpload, FileQuestion, FileText, GraduationCap, LibraryBig, Link2, MessageCircle, PanelLeft, Settings2, Video } from 'lucide-react';
+import { ArrowRight, BookOpen, CloudUpload, Download, FileQuestion, FileText, GraduationCap, LibraryBig, Link2, MessageCircle, PanelLeft, Settings2, Video } from 'lucide-react';
 import { formatStars, GitHubMark, useGitHubStars } from './GitHubBadge';
 import { Brand } from './Ui';
 
 const repositoryUrl = 'https://github.com/meowmeowloong/sujistudyAi';
+const releasesUrl = `${repositoryUrl}/releases/latest`;
 const repositorySlug = 'meowmeowloong/sujistudyAi';
 
 const sampleMaterials = [
@@ -33,7 +34,7 @@ export default function LandingPage({ onLogin, onEnter, deployMode, icpNumber }:
   /** Receives the button that triggered the action so a dialog can return focus to it. */
   onLogin: (trigger: HTMLButtonElement) => void;
   onEnter: (trigger: HTMLButtonElement) => void;
-  deployMode?: 'local' | 'cloud';
+  deployMode?: 'local' | 'cloud' | 'desktop';
   icpNumber?: string;
 }) {
   const stars = useGitHubStars(repositorySlug);
@@ -59,13 +60,18 @@ export default function LandingPage({ onLogin, onEnter, deployMode, icpNumber }:
       {deployMode === 'cloud' && <section className="landing-notice glass" aria-labelledby="landing-notice-title">
         <h2 id="landing-notice-title">演示站说明</h2>
         <ul>
-          <li>本站仅作演示体验，数据可能随时清空，建议从 GitHub 拉取到本地使用。</li>
+          <li>本站仅作演示体验，数据可能随时清空，建议从 GitHub 拉取到本地使用，或直接下载 Windows 桌面端（免登录、支持本地视频与文档免拷贝引用、内置离线示例包）。</li>
           <li>请勿在演示站填写不限额、不限期的 API Key，避免被他人滥用。</li>
         </ul>
-        <a className="landing-notice-link" href={repositoryUrl} target="_blank" rel="noreferrer"
-          aria-label="在 GitHub 上打开仓库">
-          <GitHubMark size={18} />
-        </a>
+        <div className="landing-notice-actions">
+          <a className="landing-notice-download" href={releasesUrl} target="_blank" rel="noreferrer">
+            <Download size={16} aria-hidden="true" />下载桌面端
+          </a>
+          <a className="landing-notice-link" href={repositoryUrl} target="_blank" rel="noreferrer"
+            aria-label="在 GitHub 上打开仓库">
+            <GitHubMark size={18} />
+          </a>
+        </div>
       </section>}
       <section className="landing-hero" aria-labelledby="landing-title">
         <h1 id="landing-title">把一学期的材料变成能追问的笔记</h1>

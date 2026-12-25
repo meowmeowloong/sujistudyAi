@@ -19,6 +19,8 @@ import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,14 +28,22 @@ import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -203,6 +213,184 @@ class ExtractionServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("图片题干识别失败");
         verifyNoInteractions(materialBlockMapper);
+    }
+
+    @Test
+    void recognizesOnlySelectedSuspectedPagesAccordingToOcrPagesSpec() throws IOException {
+        byte[] pdf = blankPdf(3);
+        String firstPageText = "第一页是正常文本内容，字符数量明显超过二十个有效非空白字符用于判定。";
+        material.setOcrPagesSpec("2");
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+        when(pdfExtractor.extractWithPageCount(any())).thenReturn(new DocumentExtractor.Extraction(
+                List.of(new ExtractedBlock("PARAGRAPH", 1, null, 0, firstPageText)), 3));
+        when(pdfExtractor.extractPageTexts(any())).thenReturn(Map.of(1, firstPageText, 2, "", 3, "短"));
+        when(imageTextRecognizer.recognize(any(byte[].class), eq("image/png"), anyString()))
+                .thenReturn(Optional.of("第二页视觉识别出的题目文字"));
+
+        ExtractionService.ExtractionResult result = service("pdfbox").extract(MATERIAL_ID);
+
+        assertThat(result).isEqualTo(new ExtractionService.ExtractionResult(MATERIAL_ID, 3, 3));
+        verify(imageTextRecognizer).recognize(any(byte[].class), eq("image/png"), anyString());
+        verify(storageProvider).putObject(eq("materials/3/pages/page-2.png"), any(), anyLong(), eq("image/png"));
+        assertThat(insertedBlocks()).extracting(MaterialBlock::getBlockType, MaterialBlock::getPageNo,
+                        MaterialBlock::getText)
+                .containsExactly(
+                        tuple("PARAGRAPH", 1, firstPageText),
+                        tuple("PARAGRAPH", 2, "第二页视觉识别出的题目文字"),
+                        tuple("IMAGE", 2, insertedBlocks().get(2).getText()));
+        assertThat(insertedBlocks().get(2).getText()).contains("materials/3/pages/page-2.png");
+    }
+
+    @Test
+    void usesExamPromptForPastExamScannedPages() throws IOException {
+        assertPromptContains(MaterialType.PAST_EXAM, "左右分栏", "题目自然阅读顺序", "题干",
+                "选项", "图表文字", "题号", "页眉", "页脚", "水印");
+    }
+
+    @Test
+    void usesLecturePromptForLectureScannedPages() throws IOException {
+        assertPromptContains(MaterialType.LECTURE_PDF, "章节", "版面阅读顺序", "正文",
+                "标题", "列表", "表格", "公式");
+    }
+
+    @Test
+    void fillsParagraphAndImageBlocksForScannedPages() throws IOException {
+        byte[] pdf = blankPdf(2);
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+        when(pdfExtractor.extractWithPageCount(any()))
+                .thenReturn(new DocumentExtractor.Extraction(List.of(), 2));
+        when(pdfExtractor.extractPageTexts(any())).thenReturn(Map.of(1, "", 2, "   "));
+        when(imageTextRecognizer.recognize(any(byte[].class), eq("image/png"), anyString()))
+                .thenReturn(Optional.of("第一页识别正文"), Optional.of("第二页识别正文"));
+
+        ExtractionService.ExtractionResult result = service("pdfbox").extract(MATERIAL_ID);
+
+        assertThat(result).isEqualTo(new ExtractionService.ExtractionResult(MATERIAL_ID, 4, 2));
+        assertThat(insertedBlocks()).extracting(MaterialBlock::getBlockType, MaterialBlock::getPageNo,
+                        MaterialBlock::getBlockIndex, MaterialBlock::getText)
+                .containsExactly(
+                        tuple("PARAGRAPH", 1, 0, "第一页识别正文"),
+                        tuple("IMAGE", 1, 1, insertedBlocks().get(1).getText()),
+                        tuple("PARAGRAPH", 2, 2, "第二页识别正文"),
+                        tuple("IMAGE", 2, 3, insertedBlocks().get(3).getText()));
+        assertThat(insertedBlocks().get(1).getText()).contains("materials/3/pages/page-1.png");
+        assertThat(insertedBlocks().get(3).getText()).contains("materials/3/pages/page-2.png");
+    }
+
+    @Test
+    void failsClearlyWhenScannedPdfHasNoTextAndNoRecognizer() throws IOException {
+        byte[] pdf = blankPdf(1);
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+        when(pdfExtractor.extractWithPageCount(any()))
+                .thenReturn(new DocumentExtractor.Extraction(List.of(), 1));
+        when(pdfExtractor.extractPageTexts(any())).thenReturn(Map.of(1, ""));
+
+        ExtractionService withoutRecognizer = new ExtractionService(materialMapper, materialBlockMapper,
+                storageProvider, pdfExtractor, pptxExtractor, docxExtractor, mineruExtractor, "pdfbox");
+
+        assertThatThrownBy(() -> withoutRecognizer.extract(MATERIAL_ID))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("扫描");
+        verifyNoInteractions(materialBlockMapper);
+    }
+
+    @Test
+    void manualOcrPagesReplacesOnlySelectedPageAndRefreshesFailedMaterial() throws IOException {
+        byte[] pdf = blankPdf(3);
+        material.setMaterialType(MaterialType.PAST_EXAM);
+        material.setStatus("FAILED");
+        material.setPreprocessError("扫描件无法抽字");
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+        when(imageTextRecognizer.recognize(any(byte[].class), eq("image/png"), anyString()))
+                .thenReturn(Optional.of("第二页重新识别出的题目"));
+        MaterialBlock page1 = block(1L, MATERIAL_ID, "PARAGRAPH", 1, 0, "第一页原文");
+        MaterialBlock page2Paragraph = block(2L, MATERIAL_ID, "PARAGRAPH", 2, 1, "第二页旧文本");
+        MaterialBlock page2Image = block(3L, MATERIAL_ID, "IMAGE", 2, 2,
+                "{\"pageNo\":2,\"objectKey\":\"materials/3/pages/page-2.png\"}");
+        MaterialBlock page3 = block(4L, MATERIAL_ID, "PARAGRAPH", 3, 3, "第三页原文");
+        when(materialBlockMapper.selectList(any()))
+                .thenReturn(List.of(page1, page2Paragraph, page2Image, page3));
+
+        ExtractionService.PageOcrResult result = service("pdfbox").ocrPages(MATERIAL_ID, "2");
+
+        assertThat(result.processedPages()).containsExactly(2);
+        assertThat(result.updatedBlocks()).isEqualTo(2);
+        assertThat(result.material().getStatus()).isEqualTo("READY");
+        assertThat(result.material().getPreprocessError()).isNull();
+        assertThat(result.material().getPageCount()).isEqualTo(3);
+        assertThat(result.material().getOcrPagesSpec()).isEqualTo("2");
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(imageTextRecognizer).recognize(any(byte[].class), eq("image/png"), prompt.capture());
+        assertThat(prompt.getValue()).contains("左右分栏").contains("题号");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<MaterialBlock>> delete = ArgumentCaptor.forClass(Wrapper.class);
+        verify(materialBlockMapper).delete(delete.capture());
+        assertThat(delete.getValue().getSqlSegment()).contains("page_no").contains("block_type");
+        assertThat(insertedBlocks()).extracting(MaterialBlock::getBlockType, MaterialBlock::getPageNo,
+                        MaterialBlock::getBlockIndex, MaterialBlock::getText)
+                .containsExactly(
+                        tuple("PARAGRAPH", 2, 1, "第二页重新识别出的题目"),
+                        tuple("IMAGE", 2, 2, insertedBlocks().get(1).getText()));
+        assertThat(insertedBlocks().get(1).getText()).contains("materials/3/pages/page-2.png");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Material>> materialUpdate =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(materialMapper).update(isNull(), materialUpdate.capture());
+        var updateWrapper = materialUpdate.getValue();
+        assertThat(updateWrapper.getSqlSet()).contains("ocr_pages_spec").contains("status")
+                .contains("preprocess_error");
+        assertThat(updateWrapper.getParamNameValuePairs().values())
+                .contains("READY", "2", 3, null);
+    }
+
+    @Test
+    void manualOcrPagesRejectsOutOfRangeSpecStrictly() throws IOException {
+        byte[] pdf = blankPdf(2);
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+
+        assertThatThrownBy(() -> service("pdfbox").ocrPages(MATERIAL_ID, "3"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("超出文档总页数");
+        verifyNoInteractions(imageTextRecognizer);
+    }
+
+    private void assertPromptContains(MaterialType type, String... expectedPhrases) throws IOException {
+        byte[] pdf = blankPdf(1);
+        material.setMaterialType(type);
+        when(storageProvider.getObject(OBJECT_KEY)).thenAnswer(inv -> new ByteArrayInputStream(pdf));
+        when(pdfExtractor.extractWithPageCount(any()))
+                .thenReturn(new DocumentExtractor.Extraction(List.of(), 1));
+        when(pdfExtractor.extractPageTexts(any())).thenReturn(Map.of(1, ""));
+        when(imageTextRecognizer.recognize(any(byte[].class), eq("image/png"), anyString()))
+                .thenReturn(Optional.of("识别出的页面文字"));
+
+        service("pdfbox").extract(MATERIAL_ID);
+
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(imageTextRecognizer).recognize(any(byte[].class), eq("image/png"), prompt.capture());
+        assertThat(prompt.getValue()).contains(expectedPhrases);
+    }
+
+    private static MaterialBlock block(Long id, Long materialId, String type, int pageNo, int index, String text) {
+        MaterialBlock block = new MaterialBlock();
+        block.setId(id);
+        block.setMaterialId(materialId);
+        block.setBlockType(type);
+        block.setPageNo(pageNo);
+        block.setBlockIndex(index);
+        block.setText(text);
+        return block;
+    }
+
+    private static byte[] blankPdf(int pageCount) throws IOException {
+        try (PDDocument document = new PDDocument()) {
+            for (int index = 0; index < pageCount; index++) {
+                document.addPage(new PDPage());
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
     }
 
     private List<MaterialBlock> insertedBlocks() {

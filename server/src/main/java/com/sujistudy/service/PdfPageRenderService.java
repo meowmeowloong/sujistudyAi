@@ -2,6 +2,7 @@ package com.sujistudy.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
@@ -27,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -101,13 +103,37 @@ public class PdfPageRenderService {
              PDDocument document = Loader.loadPDF(source)) {
             PDFRenderer renderer = new PDFRenderer(document);
             int pageCount = document.getNumberOfPages();
-            materialBlockMapper.delete(Wrappers.<MaterialBlock>lambdaQuery()
+            List<MaterialBlock> existingBlocks = materialBlockMapper.selectList(Wrappers.<MaterialBlock>lambdaQuery()
                     .eq(MaterialBlock::getMaterialId, materialId)
-                    .eq(MaterialBlock::getBlockType, "IMAGE"));
-
+                    .eq(MaterialBlock::getBlockType, "IMAGE")
+                    .orderByAsc(MaterialBlock::getBlockIndex));
+            if (existingBlocks == null) {
+                existingBlocks = List.of();
+            }
+            Map<Integer, MaterialBlock> existingByPage = new LinkedHashMap<>();
+            int maxBlockIndex = -1;
+            for (MaterialBlock existing : existingBlocks) {
+                if (existing == null) {
+                    continue;
+                }
+                if (existing.getBlockIndex() != null) {
+                    maxBlockIndex = Math.max(maxBlockIndex, existing.getBlockIndex());
+                }
+                if (existing.getPageNo() != null) {
+                    existingByPage.putIfAbsent(existing.getPageNo(), existing);
+                }
+            }
+            int nextBlockIndex = maxBlockIndex + 1;
             ObjectMapper objectMapper = new ObjectMapper();
             for (int i = 0; i < pageCount; i++) {
                 int pageNo = i + 1;
+                MaterialBlock existing = existingByPage.get(pageNo);
+                if (existing != null) {
+                    String existingObjectKey = existingObjectKey(existing.getText());
+                    if (existingObjectKey != null && objectExists(existingObjectKey)) {
+                        continue;
+                    }
+                }
                 BufferedImage image = renderer.renderImageWithDPI(i, 150);
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 ImageIO.write(image, "png", out);
@@ -121,17 +147,24 @@ public class PdfPageRenderService {
                 metadata.put("width", image.getWidth());
                 metadata.put("height", image.getHeight());
                 metadata.put("sizeBytes", png.length);
+                String serialized;
+                try {
+                    serialized = objectMapper.writeValueAsString(metadata);
+                } catch (JsonProcessingException exception) {
+                    throw new IllegalStateException("页面元数据序列化失败", exception);
+                }
 
+                if (existing != null) {
+                    existing.setText(serialized);
+                    materialBlockMapper.updateById(existing);
+                    continue;
+                }
                 MaterialBlock block = new MaterialBlock();
                 block.setMaterialId(materialId);
                 block.setBlockType("IMAGE");
                 block.setPageNo(pageNo);
-                block.setBlockIndex(i);
-                try {
-                    block.setText(objectMapper.writeValueAsString(metadata));
-                } catch (JsonProcessingException exception) {
-                    throw new IllegalStateException("页面元数据序列化失败", exception);
-                }
+                block.setBlockIndex(nextBlockIndex++);
+                block.setText(serialized);
                 materialBlockMapper.insert(block);
             }
 
@@ -142,6 +175,26 @@ public class PdfPageRenderService {
             return new PageRenderResult(materialId, pageCount);
         } catch (IOException exception) {
             throw new IllegalArgumentException("无法渲染 PDF，请检查文件是否有效", exception);
+        }
+    }
+
+    private String existingObjectKey(String metadata) {
+        if (metadata == null || metadata.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode objectKey = new ObjectMapper().readTree(metadata.strip()).path("objectKey");
+            return objectKey.isTextual() && !objectKey.textValue().isBlank() ? objectKey.textValue().strip() : null;
+        } catch (JsonProcessingException exception) {
+            return null;
+        }
+    }
+
+    private boolean objectExists(String objectKey) {
+        try {
+            return storageProvider.objectSize(objectKey) >= 0;
+        } catch (RuntimeException exception) {
+            return false;
         }
     }
 

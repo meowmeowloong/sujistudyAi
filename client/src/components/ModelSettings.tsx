@@ -1,15 +1,23 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { GlassSelect } from './GlassSelect';
-import { ChevronDown, ChevronRight, Eye, EyeOff, RefreshCw, Settings2, X } from 'lucide-react';
 import {
+  CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, LoaderCircle, RefreshCw, Settings2, Sparkles, X,
+} from 'lucide-react';
+import {
+  claimDesktopTrial,
   deleteModelSlotConfig,
+  getDesktopFfmpegStatus,
+  getDesktopStatus,
   getLlmConfig,
+  installDesktopFfmpeg,
   listModelSlotModels,
   saveModelSlotConfig,
   testModelSlotConfig,
 } from '../api';
-import type { ModelCapability, ModelConnectivityResult, ModelSlotPayload } from '../api';
+import type {
+  DesktopStatus, FfmpegStatus, ModelCapability, ModelConnectivityResult, ModelSlotPayload,
+} from '../api';
 import { errorMessage } from '../lib/formatters';
 import {
   emptyModelSlot,
@@ -23,9 +31,12 @@ import type { NormalizedModelSlots } from '../lib/models';
 type Action = 'test' | 'save' | 'delete' | 'applyAll';
 type Feedback = { kind: 'success' | 'error'; message: string } | { kind: 'probe'; result: ModelConnectivityResult };
 
-export default function ModelSettings({ open = true, initialSlot = 'chat', quotaLimit, quotaUnlimited, onDismiss, onConfigChanged }: {
+export default function ModelSettings({
+  open = true, initialSlot = 'chat', deployMode, quotaLimit, quotaUnlimited, onDismiss, onConfigChanged,
+}: {
   open?: boolean;
   initialSlot?: ModelCapability;
+  deployMode?: 'local' | 'cloud' | 'desktop';
   quotaLimit: number;
   quotaUnlimited?: boolean;
   onDismiss: () => void;
@@ -47,6 +58,10 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
   const [fetchingModels, setFetchingModels] = useState(false);
   const [pending, setPending] = useState<{ action: Action; slot: ModelCapability } | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
+  const [desktopPending, setDesktopPending] = useState<'claim' | 'install' | null>(null);
+  const [desktopFeedback, setDesktopFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const slot = slots?.[active];
   const busy = pending !== null;
   const activeAction = pending?.slot === active ? pending.action : null;
@@ -89,6 +104,99 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     });
     return () => controller.abort();
   }, [open, initialSlot]);
+
+  useEffect(() => {
+    if (!open || deployMode !== 'desktop') return;
+    const controller = new AbortController();
+    setDesktopFeedback(null);
+    void Promise.resolve().then(() => getDesktopStatus(controller.signal)).then((status) => {
+      if (controller.signal.aborted) return;
+      setDesktopStatus(status ?? null);
+      if (status?.ffmpeg) {
+        setFfmpegStatus(status.ffmpeg);
+        return;
+      }
+      void Promise.resolve().then(() => getDesktopFfmpegStatus(controller.signal)).then((ffmpeg) => {
+        if (!controller.signal.aborted) setFfmpegStatus(ffmpeg ?? null);
+      }).catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setDesktopFeedback({ kind: 'error', message: errorMessage(cause) || '读取 FFmpeg 状态失败。' });
+        }
+      });
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      void Promise.resolve().then(() => getDesktopFfmpegStatus(controller.signal)).then((ffmpeg) => {
+        if (!controller.signal.aborted) setFfmpegStatus(ffmpeg ?? null);
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          setDesktopFeedback({ kind: 'error', message: errorMessage(cause) || '读取桌面端状态失败。' });
+        }
+      });
+    });
+    return () => controller.abort();
+  }, [open, deployMode]);
+
+  async function claimDesktopTrialFromSettings() {
+    if (desktopPending) return;
+    setDesktopPending('claim');
+    setDesktopFeedback(null);
+    try {
+      const result = await claimDesktopTrial();
+      if (result?.status) {
+        setDesktopStatus(result.status);
+      } else if (result) {
+        setDesktopStatus((previous) => previous ? {
+          ...previous,
+          usingTrialGateway: result.usingTrialGateway,
+          modelsConfigured: result.modelsConfigured,
+          trialRemainingUnits: result.remainingUnits,
+          trialLimitUnits: result.limitUnits,
+        } : previous);
+      }
+      setDesktopFeedback({
+        kind: 'success',
+        message: `已领取免费体验额度：剩余 ${result?.remainingUnits ?? 0} ／ ${result?.limitUnits ?? 0}，模型槽位已就绪。`,
+      });
+      onConfigChanged?.();
+      try {
+        const latestConfig = await getLlmConfig();
+        if (dialogRef.current?.open) {
+          setSlots(readUserModelSlots(latestConfig));
+          setDraft({});
+        }
+      } catch (cause) {
+        if (dialogRef.current?.open) {
+          setDesktopFeedback({
+            kind: 'success',
+            message: `已领取免费体验额度：剩余 ${result?.remainingUnits ?? 0} ／ ${result?.limitUnits ?? 0}，模型槽位已就绪；槽位列表刷新失败，请关闭后重试。`,
+          });
+        }
+        console.warn('刷新模型槽位失败', cause);
+      }
+    } catch (cause) {
+      setDesktopFeedback({ kind: 'error', message: errorMessage(cause) || '领取免费体验失败，请稍后重试。' });
+    } finally {
+      setDesktopPending(null);
+    }
+  }
+
+  async function installDesktopFfmpegFromSettings() {
+    if (desktopPending) return;
+    setDesktopPending('install');
+    setDesktopFeedback(null);
+    try {
+      const status = await installDesktopFfmpeg();
+      if (status) setFfmpegStatus(status);
+      setDesktopFeedback({
+        kind: 'success',
+        message: status?.available ? 'FFmpeg 安装完成，已就绪。' : 'FFmpeg 安装请求已完成，请查看体检状态。',
+      });
+    } catch (cause) {
+      setDesktopFeedback({ kind: 'error', message: errorMessage(cause) || 'FFmpeg 安装失败，请稍后重试。' });
+    } finally {
+      setDesktopPending(null);
+    }
+  }
 
   function dismiss() {
     selectionVersion.current += 1;
@@ -297,6 +405,51 @@ export default function ModelSettings({ open = true, initialSlot = 'chat', quota
     <p id={`${id}-quota`} className="muted">{quotaUnlimited
       ? '本地部署模式不限制每日使用次数；可按需为各能力单独配置自定义模型与 API Key，未配置时自动使用系统默认。'
       : `每日 ${quotaLimit} 次免费额度用于生成复习笔记、生成模拟卷和 AI 补充；填写自己的文本对话 API Key 后可不受每日次数限制。`}</p>
+    {deployMode === 'desktop' && (
+      <section className="settings-desktop glass" aria-labelledby={`${id}-desktop-title`}>
+        <h3 id={`${id}-desktop-title`}><Sparkles size={16} aria-hidden="true" />桌面模型快捷配置与依赖</h3>
+        <p className="muted">
+          {desktopStatus?.usingTrialGateway
+            ? `当前使用公益体验网关 · 剩余 ${desktopStatus.trialRemainingUnits} ／ ${desktopStatus.trialLimitUnits}`
+            : desktopStatus
+              ? (desktopStatus.modelsConfigured ? '模型配置已就绪，可一键领取免费体验或填入个人 Key。' : '尚未配置模型，可一键领取免费体验或前往官网申请个人 Key。')
+              : '正在读取桌面端状态…'}
+        </p>
+        <div className="settings-desktop-links">
+          <a href="https://cloud.siliconflow.cn/i/HJEAkClz" target="_blank" rel="noreferrer">硅基流动免费额度</a>
+          <a href="https://www.bigmodel.cn/invite?icode=aMyt%2BDprP9b1VdaQmZMFfJmwcr074zMJTpgMb8zZZvg%3D" target="_blank" rel="noreferrer">智谱 AI 免费额度</a>
+        </div>
+        <div className="settings-desktop-actions">
+          <button type="button" disabled={desktopPending !== null} onClick={() => void claimDesktopTrialFromSettings()}>
+            {desktopPending === 'claim'
+              ? <LoaderCircle size={16} aria-hidden="true" className="spin" />
+              : <Sparkles size={16} aria-hidden="true" />}
+            {desktopPending === 'claim' ? '正在领取…' : '一键领取免费体验'}
+          </button>
+          <span className={`badge ${ffmpegStatus ? (ffmpegStatus.available ? 'badge-done' : 'badge-pending') : ''}`}>
+            {ffmpegStatus ? (ffmpegStatus.available ? 'FFmpeg 已就绪' : 'FFmpeg 未就绪') : '正在读取 FFmpeg 状态'}
+          </span>
+          {(!ffmpegStatus || !ffmpegStatus.available) && (
+            <button type="button" disabled={desktopPending !== null}
+              onClick={() => void installDesktopFfmpegFromSettings()}>
+              {desktopPending === 'install'
+                ? <LoaderCircle size={16} aria-hidden="true" className="spin" />
+                : <RefreshCw size={16} aria-hidden="true" />}
+              {desktopPending === 'install' ? '正在安装 FFmpeg…' : '一键安装 FFmpeg'}
+            </button>
+          )}
+        </div>
+        {desktopFeedback && (
+          <div className={`settings-probe ${desktopFeedback.kind === 'error' ? 'settings-probe-error' : 'settings-probe-success'}`}
+            role={desktopFeedback.kind === 'error' ? 'alert' : 'status'}>
+            {desktopFeedback.kind === 'error'
+              ? <CircleAlert size={16} aria-hidden="true" />
+              : <CheckCircle2 size={16} aria-hidden="true" />}
+            <span>{desktopFeedback.message}</span>
+          </div>
+        )}
+      </section>
+    )}
     {!slots && !feedback && <p role="status">正在加载模型设置…</p>}
     {slots && <>
       <div className="settings-tabs" role="tablist" aria-label="模型能力" onKeyDown={onTabKeyDown}>

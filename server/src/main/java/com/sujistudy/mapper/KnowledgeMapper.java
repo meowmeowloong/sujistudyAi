@@ -5,6 +5,7 @@ import org.apache.ibatis.annotations.ConstructorArgs;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.SelectProvider;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -95,6 +96,29 @@ public interface KnowledgeMapper {
             @Arg(column = "lastAt", javaType = LocalDateTime.class)
     })
     List<KnowledgeRow> selectKnowledgeByRun(@Param("userId") Long userId, @Param("runId") String runId);
+
+    @SelectProvider(type = DialectSqlProvider.class, method = "selectKnowledgeSince")
+    @ConstructorArgs({
+            @Arg(column = "totalAnswers", javaType = long.class),
+            @Arg(column = "correctAnswers", javaType = long.class),
+            @Arg(column = "pointName", javaType = String.class),
+            @Arg(column = "pointTotal", javaType = Long.class),
+            @Arg(column = "pointWrong", javaType = Long.class),
+            @Arg(column = "lastAt", javaType = LocalDateTime.class)
+    })
+    List<KnowledgeRow> selectKnowledgeSince(@Param("userId") Long userId, @Param("cutoff") LocalDateTime cutoff);
+
+    @SelectProvider(type = DialectSqlProvider.class, method = "selectKnowledgeByRunSince")
+    @ConstructorArgs({
+            @Arg(column = "totalAnswers", javaType = long.class),
+            @Arg(column = "correctAnswers", javaType = long.class),
+            @Arg(column = "pointName", javaType = String.class),
+            @Arg(column = "pointTotal", javaType = Long.class),
+            @Arg(column = "pointWrong", javaType = Long.class),
+            @Arg(column = "lastAt", javaType = LocalDateTime.class)
+    })
+    List<KnowledgeRow> selectKnowledgeByRunSince(@Param("userId") Long userId, @Param("runId") String runId,
+                                                 @Param("cutoff") LocalDateTime cutoff);
 
     record KnowledgeRow(long totalAnswers, long correctAnswers, String pointName, Long pointTotal, Long pointWrong,
                         LocalDateTime lastAt) {}

@@ -14,9 +14,11 @@ import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.FileSystemUtils;
 
 import java.io.IOException;
@@ -50,6 +52,7 @@ public class FrameOcrService {
     private final StorageProvider storage;
     private final int concurrency;
     private final boolean globalCacheEnabled;
+    private TransactionTemplate transactionTemplate;
 
     public FrameOcrService(MaterialMapper materialMapper, VideoFrameMapper frameMapper,
                            VideoFrameExtractor extractor, FrameDeduplicator deduplicator,
@@ -69,7 +72,11 @@ public class FrameOcrService {
         this.globalCacheEnabled = globalCacheEnabled;
     }
 
-    @Transactional
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
     public FrameOcrResult extract(Long materialId) {
         long started = System.nanoTime();
         Material material = requireMaterial(materialId);
@@ -102,14 +109,20 @@ public class FrameOcrService {
             long durationMs = extracted.durationMs();
             int durationSec = Math.toIntExact(durationMs / 1000 + (durationMs % 1000 == 0 ? 0 : 1));
 
-            // Lock the material row before replacing frames so concurrent replacements serialize.
-            Material update = new Material();
-            update.setId(materialId);
-            update.setDurationSec(durationSec);
-            materialMapper.updateById(update);
-            frameMapper.delete(Wrappers.<VideoFrame>lambdaQuery().eq(VideoFrame::getMaterialId, materialId));
-            for (VideoFrame frame : kept) {
-                frameMapper.insert(frame);
+            Runnable persistFrames = () -> {
+                Material update = new Material();
+                update.setId(materialId);
+                update.setDurationSec(durationSec);
+                materialMapper.updateById(update);
+                frameMapper.delete(Wrappers.<VideoFrame>lambdaQuery().eq(VideoFrame::getMaterialId, materialId));
+                for (VideoFrame frame : kept) {
+                    frameMapper.insert(frame);
+                }
+            };
+            if (transactionTemplate != null) {
+                transactionTemplate.executeWithoutResult(status -> persistFrames.run());
+            } else {
+                persistFrames.run();
             }
             return new FrameOcrResult(materialId, extracted.frames().size(), kept.size(), durationSec,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));

@@ -248,6 +248,39 @@ class PaperServiceTest {
     }
 
     @Test
+    void ordersHotPointsFirstAndAnnotatesExamFrequencyWithoutAlteringPointNames() throws Exception {
+        PackPoint tcp = new PackPoint();
+        tcp.setId(1L);
+        tcp.setPointName("TCP 握手");
+        tcp.setExamHeatScore(3.0);
+        tcp.setPastExamHits(1);
+        tcp.setExamPaperHits(2);
+        tcp.setTotalQuestionHits(5);
+        tcp.setExamYearsJson("[\"2023期末\"]");
+        PackPoint http = new PackPoint();
+        http.setId(2L);
+        http.setPointName("HTTP 缓存");
+        http.setExamHeatScore(4.5);
+        http.setPastExamHits(2);
+        http.setExamPaperHits(2);
+        http.setTotalQuestionHits(3);
+        http.setExamYearsJson("[\"2023期末\",\"2024秋期中\"]");
+        stubGenerationWithPoints(oneQuestion(), tcp, http);
+
+        var pair = service.generate(RUN_ID, null);
+
+        String prompt = prompt();
+        int httpIndex = prompt.indexOf("HTTP 缓存");
+        int tcpIndex = prompt.indexOf("TCP 握手");
+        assertTrue(httpIndex >= 0);
+        assertTrue(tcpIndex > httpIndex);
+        assertTrue(prompt.contains("- HTTP 缓存 [考频：真题 2 份，题库 2 份，命中 3 题，热度 4.5，年份 2023期末、2024秋期中]"));
+        assertTrue(prompt.contains("- TCP 握手 [考频：真题 1 份，题库 2 份，命中 5 题，热度 3，年份 2023期末]"));
+        assertTrue(prompt.contains("高热度考点已排在前面"));
+        assertEquals("TCP 握手", pair.answer().questions().get(0).source().get("pointName"));
+    }
+
+    @Test
     void latestRequiresBothVariants() {
         when(mockPaperMapper.selectOne(any())).thenReturn(new MockPaper(), (MockPaper) null);
 
@@ -376,16 +409,31 @@ class PaperServiceTest {
     }
 
     private void stubGenerationInputs(String json, String selectionJson) throws Exception {
-        Pack pack = new Pack();
-        pack.setId(100L);
-        when(packMapper.selectOne(any())).thenReturn(pack);
-
         PackPoint point = new PackPoint();
         point.setId(1L);
         point.setPointName("TCP 握手");
         PackPoint http = new PackPoint();
         http.setId(2L);
         http.setPointName("HTTP 缓存");
+        stubGenerationInputs(json, selectionJson, point, http);
+    }
+
+    private void stubGenerationWithPoints(String json, PackPoint tcp, PackPoint http) throws Exception {
+        stubGenerationInputs(json, null, tcp, http);
+        AtomicLong sequence = new AtomicLong();
+        doAnswer(invocation -> {
+            MockPaper paper = invocation.getArgument(0);
+            paper.setId(sequence.incrementAndGet());
+            return 1;
+        }).when(mockPaperMapper).insert(any(MockPaper.class));
+    }
+
+    private void stubGenerationInputs(String json, String selectionJson, PackPoint point, PackPoint http)
+            throws Exception {
+        Pack pack = new Pack();
+        pack.setId(100L);
+        when(packMapper.selectOne(any())).thenReturn(pack);
+
         when(packPointMapper.selectList(any())).thenReturn(List.of(point, http));
 
         PackEvidence evidence = new PackEvidence();

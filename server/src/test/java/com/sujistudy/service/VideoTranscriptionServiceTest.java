@@ -12,14 +12,19 @@ import com.sujistudy.storage.StorageProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.*;
 
@@ -59,6 +64,45 @@ class VideoTranscriptionServiceTest {
         assertEquals(7L, result.materialId());
         assertEquals(2, result.segmentCount());
         assertEquals(3, result.durationSec());
+    }
+
+    @Test
+    void runsAsrOutsideTransactionAndPersistsSegmentsInShortTransaction() {
+        Material material = material(MaterialType.VIDEO);
+        var stream = new ByteArrayInputStream(new byte[]{1});
+        when(materialMapper.selectById(7L)).thenReturn(material);
+        when(storageProvider.getObject("video")).thenReturn(stream);
+        PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+        TransactionStatus transactionStatus = mock(TransactionStatus.class);
+        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(transactionStatus);
+        service.setTransactionManager(transactionManager);
+        when(asrProvider.transcribe(stream)).thenAnswer(invocation -> {
+            verify(transactionManager, never()).getTransaction(any(TransactionDefinition.class));
+            return List.of(new AsrSegment(0, 1500, "第一句", null));
+        });
+
+        var result = service.transcribe(7L);
+
+        assertEquals(2, result.durationSec());
+        InOrder order = inOrder(transactionManager, segmentMapper);
+        order.verify(transactionManager).getTransaction(any(TransactionDefinition.class));
+        order.verify(segmentMapper).delete(isA(LambdaQueryWrapper.class));
+        order.verify(segmentMapper).insert(isA(VideoSegment.class));
+        order.verify(transactionManager).commit(transactionStatus);
+    }
+
+    @Test
+    void skipsPersistenceWhenMaterialDeletedDuringAsr() {
+        Material material = material(MaterialType.VIDEO);
+        var stream = new ByteArrayInputStream(new byte[]{1});
+        when(materialMapper.selectById(7L)).thenReturn(material, (Material) null);
+        when(storageProvider.getObject("video")).thenReturn(stream);
+        when(asrProvider.transcribe(stream)).thenReturn(List.of(new AsrSegment(0, 1500, "第一句", null)));
+
+        var result = service.transcribe(7L);
+
+        assertNull(result.durationSec());
+        verifyNoInteractions(segmentMapper);
     }
 
     @Test

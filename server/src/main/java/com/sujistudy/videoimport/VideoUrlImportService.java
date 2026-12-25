@@ -4,13 +4,16 @@ import com.sujistudy.auth.AuthConfigService;
 import com.sujistudy.entity.Material;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.service.MaterialService;
+import com.sujistudy.service.FfmpegBinaryResolver;
 import com.sujistudy.service.PreprocessMessage;
 import com.sujistudy.service.PreprocessProducer;
+import com.sujistudy.service.TaskQueueGateway;
 import com.sujistudy.storage.StorageProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.FileSystemUtils;
 
@@ -58,16 +61,17 @@ public class VideoUrlImportService {
     private final MaterialService materialService;
     private final MaterialMapper materialMapper;
     private final StorageProvider storageProvider;
-    private final PreprocessProducer preprocessProducer;
+    private TaskQueueGateway taskQueueGateway;
     private final AuthConfigService authConfigService;
     private final HttpClient httpClient;
     private final List<String> allowedHosts;
     private final String ffmpeg;
     private final HostAddressResolver resolver;
+    private FfmpegBinaryResolver binaryResolver;
 
     @Autowired
     public VideoUrlImportService(MaterialService materialService, MaterialMapper materialMapper,
-                                 StorageProvider storageProvider, PreprocessProducer preprocessProducer,
+                                 StorageProvider storageProvider, @Nullable PreprocessProducer preprocessProducer,
                                  AuthConfigService authConfigService,
                                  @Value("${SUJISTUDY_VIDEO_IMPORT_HOSTS:jlu.edu.cn}") String hosts,
                                  @Value("${SUJISTUDY_FFMPEG_PATH:ffmpeg}") String ffmpeg) {
@@ -86,7 +90,7 @@ public class VideoUrlImportService {
         this.materialService = materialService;
         this.materialMapper = materialMapper;
         this.storageProvider = storageProvider;
-        this.preprocessProducer = preprocessProducer;
+        this.taskQueueGateway = preprocessProducer == null ? null : TaskQueueGateway.preprocessOnly(preprocessProducer);
         this.authConfigService = authConfigService;
         this.httpClient = httpClient;
         this.allowedHosts = parseHosts(hosts);
@@ -94,8 +98,21 @@ public class VideoUrlImportService {
         this.resolver = resolver;
     }
 
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setFfmpegBinaryResolver(FfmpegBinaryResolver binaryResolver) {
+        this.binaryResolver = binaryResolver;
+    }
+
     public Material importVideo(String url, String title, Long userId) {
-        if (!"local".equals(authConfigService.config().deployMode())) {
+        String deployMode = authConfigService.config().deployMode();
+        if (!"local".equals(deployMode) && !"desktop".equals(deployMode)) {
             throw new VideoImportUnsupportedException("仅本地版支持从吉大平台链接导入");
         }
         URI source = parseUrl(url);
@@ -126,7 +143,10 @@ public class VideoUrlImportService {
             materialMapper.updateById(material);
 
             try {
-                preprocessProducer.publish(new PreprocessMessage(material.getId()));
+                if (taskQueueGateway == null) {
+                    throw new IllegalStateException("预处理任务队列未初始化");
+                }
+                taskQueueGateway.enqueuePreprocess(material.getId());
             } catch (RuntimeException exception) {
                 LOGGER.error("导入视频材料 {} 预处理入队失败", material.getId(), exception);
                 material.setStatus("FAILED");
@@ -349,7 +369,7 @@ public class VideoUrlImportService {
         try {
             stdout = Files.createTempFile("sujistudy-hls-", ".out");
             stderr = Files.createTempFile("sujistudy-hls-", ".err");
-            process = new ProcessBuilder(List.of(ffmpeg, "-y", "-nostdin", "-v", "error",
+            process = new ProcessBuilder(List.of(ffmpegCommand(), "-y", "-nostdin", "-v", "error",
                     "-protocol_whitelist", "file,http,https,tcp,tls",
                     "-i", uri.toString(), "-c", "copy", "-bsf:a", "aac_adtstoasc", output.toString()))
                     .redirectOutput(stdout.toFile())
@@ -375,6 +395,10 @@ public class VideoUrlImportService {
             deleteQuietlyFile(stdout);
             deleteQuietlyFile(stderr);
         }
+    }
+
+    private String ffmpegCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfmpeg() : ffmpeg;
     }
 
     private static String summarize(String message) {

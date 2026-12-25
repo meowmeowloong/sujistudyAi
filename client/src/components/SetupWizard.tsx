@@ -1,9 +1,17 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { GlassSelect } from './GlassSelect';
-import { Cloud, Laptop, ShieldCheck, Sparkles } from 'lucide-react';
-import { ApiError, initializeSystem } from '../api';
+import {
+  CheckCircle2, CircleAlert, Cloud, Laptop, Link, LoaderCircle, RefreshCw, ShieldCheck, Sparkles,
+} from 'lucide-react';
+import {
+  ApiError, applyDesktopPresetKey, claimDesktopTrial, completeDesktopOnboarding, ensureDesktopSession,
+  getDesktopFfmpegStatus, getDesktopStatus, initializeSystem, installDesktopFfmpeg, setToken,
+} from '../api';
 import type {
+  DesktopStatus,
+  DesktopTrialClaimResponse,
+  FfmpegStatus,
   ModelCapability,
   ModelSlotPayload,
   SetupInitializePayload,
@@ -11,13 +19,20 @@ import type {
   SetupStatus,
 } from '../api';
 import { errorMessage } from '../lib/formatters';
-import { modelCapabilities } from '../lib/models';
+import { modelCapabilities, modelProviderPresets } from '../lib/models';
 import ThemeToggle from './ThemeToggle';
 import { Brand } from './Ui';
 
 type Step = 1 | 2 | 3;
 type DeployMode = 'local' | 'cloud';
 type RegistrationMode = 'off' | 'open' | 'jlu-email';
+type SetupCompletionResult = SetupInitializeResponse | DesktopStatus;
+
+interface SetupWizardProps {
+  initialStatus?: SetupStatus | null;
+  onCompleted: (result: SetupCompletionResult) => void;
+  onAlreadyInitialized?: () => void;
+}
 
 type ModelDrafts = Record<ModelCapability, ModelSlotPayload>;
 
@@ -47,18 +62,16 @@ function hasCompleteValue(slot: ModelSlotPayload): boolean {
   return Boolean(slot.baseUrl.trim() && slot.model.trim() && slot.apiKey.trim());
 }
 
-export default function SetupWizard({
+function ClassicSetupWizard({
   initialStatus,
   onCompleted,
   onAlreadyInitialized,
-}: {
-  initialStatus?: SetupStatus | null;
-  onCompleted: (result: SetupInitializeResponse) => void;
-  onAlreadyInitialized?: () => void;
-}) {
+}: SetupWizardProps) {
   const id = useId();
   const [step, setStep] = useState<Step>(1);
-  const [deployMode, setDeployMode] = useState<DeployMode>(initialStatus?.deployMode ?? 'local');
+  const [deployMode, setDeployMode] = useState<DeployMode>(
+    initialStatus?.deployMode === 'cloud' ? 'cloud' : 'local',
+  );
   const [adminUsername, setAdminUsername] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -551,4 +564,492 @@ export default function SetupWizard({
       </section>
     </main>
   );
+}
+
+type DesktopStep = 1 | 2 | 3;
+type DesktopModelSource = 'trial' | 'personal';
+
+const desktopProviders = modelProviderPresets.filter((preset) =>
+  ['siliconflow', 'bigmodel', 'bailian'].includes(preset.id));
+
+function DesktopSetupWizard({ onCompleted }: SetupWizardProps) {
+  const id = useId();
+  const [step, setStep] = useState<DesktopStep>(1);
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
+  const [statusError, setStatusError] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState('');
+  const [source, setSource] = useState<DesktopModelSource>('trial');
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState('');
+  const [claimResult, setClaimResult] = useState<DesktopTrialClaimResponse | null>(null);
+  const [providerId, setProviderId] = useState(desktopProviders[0]?.id ?? 'siliconflow');
+  const [apiKey, setApiKey] = useState('');
+  const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState('');
+  const [applySuccess, setApplySuccess] = useState('');
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
+  const [ffmpegLoading, setFfmpegLoading] = useState(false);
+  const [ffmpegError, setFfmpegError] = useState('');
+  const [ffmpegMessage, setFfmpegMessage] = useState('');
+  const [installing, setInstalling] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [completeError, setCompleteError] = useState('');
+  const fallbackFfmpeg = useRef<FfmpegStatus | null>(null);
+  fallbackFfmpeg.current = desktopStatus?.ffmpeg ?? null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getDesktopStatus(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setDesktopStatus(result);
+      setStatusError('');
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setStatusError(errorMessage(cause) || '读取桌面端本机状态失败。');
+    });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (step !== 3) return;
+    const controller = new AbortController();
+    setFfmpegLoading(true);
+    setFfmpegError('');
+    if (fallbackFfmpeg.current) setFfmpegStatus((previous) => previous ?? fallbackFfmpeg.current);
+    void getDesktopFfmpegStatus(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result) setFfmpegStatus(result);
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      if (!fallbackFfmpeg.current) {
+        setFfmpegError(errorMessage(cause) || '读取 FFmpeg 体检状态失败，请重试。');
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setFfmpegLoading(false);
+    });
+    return () => controller.abort();
+  }, [step]);
+
+  async function startDesktopSetup() {
+    if (starting) return;
+    setStarting(true);
+    setStartError('');
+    try {
+      const result = await ensureDesktopSession();
+      setToken(result.token, result.previewToken);
+      setStep(2);
+    } catch (cause) {
+      setStartError(errorMessage(cause) || '建立本机会话失败，请重试。');
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function handleClaimTrial() {
+    if (claiming) return;
+    setClaiming(true);
+    setClaimError('');
+    try {
+      const result = await claimDesktopTrial();
+      setClaimResult(result);
+      if (result?.status) {
+        setDesktopStatus(result.status);
+      } else if (result) {
+        setDesktopStatus((previous) => previous ? {
+          ...previous,
+          usingTrialGateway: result.usingTrialGateway,
+          modelsConfigured: result.modelsConfigured,
+          trialRemainingUnits: result.remainingUnits,
+          trialLimitUnits: result.limitUnits,
+          onboardingCompleted: result.onboardingCompleted,
+        } : previous);
+      }
+    } catch (cause) {
+      setClaimError(errorMessage(cause) || '免费体验领取失败，可切换到「使用我的 API Key」填写个人 Key。');
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  async function handleApplyKey() {
+    if (applying) return;
+    const key = apiKey.trim();
+    if (!key) {
+      setApplyError('请先粘贴你的 API Key。');
+      setApplySuccess('');
+      return;
+    }
+    const preset = desktopProviders.find((item) => item.id === providerId) ?? desktopProviders[0];
+    if (!preset) return;
+    setApplying(true);
+    setApplyError('');
+    setApplySuccess('');
+    try {
+      const status = await applyDesktopPresetKey({
+        baseUrl: preset.baseUrl,
+        apiKey: key,
+        models: preset.models,
+      });
+      if (status) setDesktopStatus(status);
+      setApplySuccess(`已将 ${preset.name} 应用到全部可用模型槽位。`);
+    } catch (cause) {
+      setApplyError(errorMessage(cause) || '应用 API Key 失败，请检查 Key 是否正确后重试。');
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  async function refreshFfmpeg() {
+    if (ffmpegLoading || installing) return;
+    setFfmpegLoading(true);
+    setFfmpegError('');
+    try {
+      const result = await getDesktopFfmpegStatus();
+      if (result) setFfmpegStatus(result);
+    } catch (cause) {
+      setFfmpegError(errorMessage(cause) || '重新检测 FFmpeg 失败，请稍后再试。');
+    } finally {
+      setFfmpegLoading(false);
+    }
+  }
+
+  async function handleInstallFfmpeg() {
+    if (installing) return;
+    setInstalling(true);
+    setFfmpegError('');
+    setFfmpegMessage('');
+    try {
+      const result = await installDesktopFfmpeg();
+      if (result) setFfmpegStatus(result);
+      setFfmpegMessage(result?.available ? 'FFmpeg 安装完成，已就绪。' : 'FFmpeg 安装请求已完成，请查看体检状态。');
+    } catch (cause) {
+      setFfmpegError(errorMessage(cause) || 'FFmpeg 安装失败，请检查网络或手动安装后重新检测。');
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  async function handleComplete() {
+    if (completing) return;
+    setCompleting(true);
+    setCompleteError('');
+    try {
+      const status = await completeDesktopOnboarding();
+      onCompleted(status);
+    } catch (cause) {
+      setCompleteError(errorMessage(cause) || '完成桌面引导失败，请重试。');
+    } finally {
+      setCompleting(false);
+    }
+  }
+
+  const selectedProvider = desktopProviders.find((preset) => preset.id === providerId) ?? desktopProviders[0];
+  const currentFfmpeg = ffmpegStatus ?? desktopStatus?.ffmpeg ?? null;
+  const ffmpegReady = Boolean(currentFfmpeg?.available);
+  const ffprobeReady = Boolean(currentFfmpeg?.ffprobe?.available);
+  const ffmpegInstalling = installing || Boolean(currentFfmpeg?.installing);
+  const modelsReady = Boolean(desktopStatus?.modelsConfigured || claimResult?.modelsConfigured || applySuccess);
+  const trialRemaining = claimResult?.remainingUnits ?? desktopStatus?.trialRemainingUnits ?? 0;
+  const trialLimit = claimResult?.limitUnits ?? desktopStatus?.trialLimitUnits ?? 0;
+  const trialActive = Boolean(claimResult || desktopStatus?.usingTrialGateway);
+  const step2Busy = claiming || applying;
+
+  return (
+    <main className="setup-wizard">
+      <header className="sign-in-header">
+        <Brand />
+        <ThemeToggle />
+      </header>
+
+      <section className="panel setup-card desktop-setup-card" aria-labelledby={`${id}-title`}>
+        <div className="setup-intro">
+          <div className="setup-badge-row">
+            <span className="badge badge-active"><Sparkles size={13} aria-hidden="true" />桌面端启程向导</span>
+          </div>
+          <h1 id={`${id}-title`}>欢迎使用速吉学习桌面端</h1>
+          <p className="muted">
+            免登录单机使用，数据全部留在您的电脑上。三步完成模型来源与本机依赖配置。
+          </p>
+        </div>
+
+        <ol className="setup-steps" aria-label="桌面端启程步骤">
+          {([
+            { num: 1 as DesktopStep, label: '本机工作区就绪' },
+            { num: 2 as DesktopStep, label: '选择模型来源' },
+            { num: 3 as DesktopStep, label: '本机依赖体检与完成' },
+          ]).map((item) => (
+            <li
+              key={item.num}
+              className={`setup-step${step === item.num ? ' is-current' : step > item.num ? ' is-done' : ''}`}
+              aria-current={step === item.num ? 'step' : undefined}
+            >
+              <span className="setup-step-num">{item.num}</span>
+              <span>{item.label}</span>
+            </li>
+          ))}
+        </ol>
+
+        {step === 1 && (
+          <section className="setup-step-content desktop-setup-step" aria-label="本机工作区就绪">
+            <div className="setup-step-note">
+              <Laptop size={17} aria-hidden="true" />
+              <span>免登录单机使用，数据全部留在您的电脑上</span>
+            </div>
+            <div className="desktop-data-dir glass">
+              <span className="muted">本机数据目录</span>
+              <code>
+                {desktopStatus?.dataDir
+                  || (statusError ? '启动后自动生成于本机用户目录' : '正在读取本机数据目录…')}
+              </code>
+            </div>
+            <p className="muted">点击「开始配置」将静默建立本机账户会话，无需注册、无需输入密码。</p>
+            {statusError && <p className="error" role="alert">{statusError}</p>}
+            {startError && <p className="error" role="alert">{startError}</p>}
+          </section>
+        )}
+
+        {step === 2 && (
+          <section className="setup-step-content desktop-setup-step" aria-label="选择模型来源">
+            <div className="desktop-source-switch" role="group" aria-label="选择模型来源">
+              <button
+                type="button"
+                className="desktop-source-pill"
+                aria-pressed={source === 'trial'}
+                disabled={step2Busy}
+                onClick={() => { setSource('trial'); setClaimError(''); }}
+              >
+                免配置免费体验
+              </button>
+              <button
+                type="button"
+                className="desktop-source-pill"
+                aria-pressed={source === 'personal'}
+                disabled={step2Busy}
+                onClick={() => { setSource('personal'); setApplyError(''); }}
+              >
+                使用我的 API Key（推荐大视频/长期使用）
+              </button>
+            </div>
+
+            {source === 'trial' && (
+              <div className="desktop-setup-panel glass">
+                <h2><Sparkles size={17} aria-hidden="true" />免配置免费体验</h2>
+                <p className="muted">通过本机机器码免密领取小额体验额度，无需注册，也不用填写 API Key。</p>
+                {desktopStatus?.machineCodeHash && (
+                  <p className="muted">本机机器码：<code>{desktopStatus.machineCodeHash.slice(0, 12)}…</code></p>
+                )}
+                {desktopStatus && !desktopStatus.trialGatewayConfigured && (
+                  <p className="desktop-setup-warning glass" role="note">
+                    <CircleAlert size={16} aria-hidden="true" />
+                    公益体验网关暂不可用，请切换到「使用我的 API Key」填写硅基流动或智谱个人 Key。
+                  </p>
+                )}
+                <div className="desktop-setup-inline-actions">
+                  <button type="button" className="primary" disabled={claiming} onClick={() => void handleClaimTrial()}>
+                    {claiming ? <LoaderCircle size={16} aria-hidden="true" className="spin" /> : <Sparkles size={16} aria-hidden="true" />}
+                    {claiming ? '正在领取体验额度…' : '一键领取并配置体验额度'}
+                  </button>
+                </div>
+                {claimError && (
+                  <p className="desktop-setup-warning glass" role="alert">
+                    <CircleAlert size={16} aria-hidden="true" />
+                    {claimError} 可切换到「使用我的 API Key」填写个人 Key。
+                  </p>
+                )}
+                {trialActive && (
+                  <p className="desktop-setup-success glass" role="status">
+                    <CheckCircle2 size={16} aria-hidden="true" />
+                    免费体验额度已领取：剩余 {trialRemaining} ／ 总计 {trialLimit}；4 个模型槽位已就绪（文本对话、语音转写、视觉识别、向量嵌入）。
+                  </p>
+                )}
+                <p className="muted">若想使用大视频或长期使用，可在上方切换到「使用我的 API Key」填写个人 Key。</p>
+              </div>
+            )}
+
+            {source === 'personal' && selectedProvider && (
+              <div className="desktop-setup-panel glass">
+                <h2><ShieldCheck size={17} aria-hidden="true" />使用我的 API Key（推荐大视频/长期使用）</h2>
+                <p className="muted">选择平台预设并粘贴 1 个 API Key，将自动填充对应的全部可用模型槽位。</p>
+                <div className="desktop-provider-pills" role="group" aria-label="平台预设">
+                  {desktopProviders.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="desktop-provider-pill"
+                      aria-pressed={preset.id === providerId}
+                      disabled={applying}
+                      onClick={() => {
+                        setProviderId(preset.id);
+                        setApplyError('');
+                        setApplySuccess('');
+                      }}
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+                <p className="muted">
+                  {selectedProvider.freeTierHint}
+                  {selectedProvider.keyUrl && <>
+                    {' '}
+                    <a href={selectedProvider.keyUrl} target="_blank" rel="noreferrer">
+                      <Link size={14} aria-hidden="true" style={{ verticalAlign: '-2px' }} />前往官网获取免费 Key
+                    </a>
+                  </>}
+                </p>
+                <label htmlFor={`${id}-desktop-api-key`}>API Key</label>
+                <input
+                  id={`${id}-desktop-api-key`}
+                  name="desktopApiKey"
+                  type="password"
+                  autoComplete="off"
+                  value={apiKey}
+                  disabled={applying}
+                  placeholder="粘贴你的 API Key"
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    setApplyError('');
+                    setApplySuccess('');
+                  }}
+                />
+                <div className="desktop-setup-inline-actions">
+                  <button type="button" className="primary" disabled={applying} onClick={() => void handleApplyKey()}>
+                    {applying ? <LoaderCircle size={16} aria-hidden="true" className="spin" /> : <ShieldCheck size={16} aria-hidden="true" />}
+                    {applying ? '正在应用…' : '一键应用全部可用槽位'}
+                  </button>
+                </div>
+                {applyError && (
+                  <p className="desktop-setup-warning glass" role="alert">
+                    <CircleAlert size={16} aria-hidden="true" />
+                    {applyError}
+                  </p>
+                )}
+                {applySuccess && (
+                  <p className="desktop-setup-success glass" role="status">
+                    <CheckCircle2 size={16} aria-hidden="true" />
+                    {applySuccess}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {step === 3 && (
+          <section className="setup-step-content desktop-setup-step" aria-label="本机依赖体检与完成">
+            <div className="desktop-setup-panel glass">
+              <h2><ShieldCheck size={17} aria-hidden="true" />FFmpeg / ffprobe 体检与模型配置</h2>
+              <div className="desktop-dependency-list">
+                <div className="desktop-dependency-row">
+                  <div className="desktop-dependency-heading">
+                    <strong>FFmpeg</strong>
+                    <span className={`badge ${ffmpegReady ? 'badge-done' : 'badge-pending'}`}>
+                      {ffmpegReady ? 'FFmpeg 已就绪' : 'FFmpeg 未就绪'}
+                    </span>
+                  </div>
+                  {currentFfmpeg?.ffmpeg?.version && <p className="muted">版本：{currentFfmpeg.ffmpeg.version}</p>}
+                  {currentFfmpeg?.ffmpeg?.path && <p className="muted">路径：{currentFfmpeg.ffmpeg.path}</p>}
+                </div>
+                <div className="desktop-dependency-row">
+                  <div className="desktop-dependency-heading">
+                    <strong>ffprobe</strong>
+                    <span className={`badge ${ffprobeReady ? 'badge-done' : 'badge-pending'}`}>
+                      {ffprobeReady ? 'ffprobe 已就绪' : 'ffprobe 未就绪'}
+                    </span>
+                  </div>
+                  {currentFfmpeg?.ffprobe?.version && <p className="muted">版本：{currentFfmpeg.ffprobe.version}</p>}
+                  {currentFfmpeg?.ffprobe?.path && <p className="muted">路径：{currentFfmpeg.ffprobe.path}</p>}
+                </div>
+              </div>
+              <p className="muted">
+                模型配置状态：{modelsReady ? '4 个模型槽位已就绪（文本对话、语音转写、视觉识别、向量嵌入）。' : '尚未配置模型，可先进入工作区，再到「模型设置」中补充。'}
+              </p>
+              {currentFfmpeg?.downloadConfigured === false && !ffmpegReady && (
+                <p className="muted">未配置 FFmpeg 自动下载地址，可手动安装到本机 PATH 后点击「重新检测」。</p>
+              )}
+              {ffmpegInstalling && (
+                <p className="desktop-setup-progress" role="status">
+                  <LoaderCircle size={16} aria-hidden="true" className="spin" />
+                  正在下载并安装 FFmpeg…{currentFfmpeg?.progressPercent ? ` ${currentFfmpeg.progressPercent}%` : ''}
+                </p>
+              )}
+              {ffmpegMessage && (
+                <p className="desktop-setup-success glass" role="status">
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  {ffmpegMessage}
+                </p>
+              )}
+              {(ffmpegError || currentFfmpeg?.lastError) && (
+                <p className="desktop-setup-warning glass" role="alert">
+                  <CircleAlert size={16} aria-hidden="true" />
+                  {ffmpegError || currentFfmpeg?.lastError}
+                </p>
+              )}
+              <div className="desktop-dependency-actions">
+                {!ffmpegReady && (
+                  <button type="button" className="primary" disabled={ffmpegInstalling || ffmpegLoading}
+                    onClick={() => void handleInstallFfmpeg()}>
+                    {ffmpegInstalling
+                      ? <LoaderCircle size={16} aria-hidden="true" className="spin" />
+                      : <Sparkles size={16} aria-hidden="true" />}
+                    {ffmpegInstalling ? '正在安装 FFmpeg…' : '一键安装 FFmpeg'}
+                  </button>
+                )}
+                <button type="button" disabled={ffmpegLoading || ffmpegInstalling} aria-busy={ffmpegLoading}
+                  onClick={() => void refreshFfmpeg()}>
+                  <RefreshCw size={16} aria-hidden="true" className={ffmpegLoading ? 'spin' : undefined} />
+                  重新检测
+                </button>
+              </div>
+              <p className="muted">若已手动安装 FFmpeg，可点击「重新检测」刷新体检结果。</p>
+            </div>
+          </section>
+        )}
+
+        {completeError && (
+          <p className="desktop-setup-warning glass" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />
+            {completeError}
+          </p>
+        )}
+
+        <div className="setup-actions desktop-setup-actions">
+          {step > 1 && (
+            <button type="button" disabled={step2Busy || installing || completing}
+              onClick={() => { setCompleteError(''); setStep((current) => (current === 3 ? 2 : 1) as DesktopStep); }}>
+              上一步
+            </button>
+          )}
+          <div className="setup-actions-right">
+            {step === 1 && (
+              <button type="button" className="primary" disabled={starting} onClick={() => void startDesktopSetup()}>
+                {starting ? '正在建立本机会话…' : '开始配置'}
+              </button>
+            )}
+            {step === 2 && <>
+              <button type="button" disabled={step2Busy} onClick={() => setStep(3)}>
+                先跳过，稍后再配
+              </button>
+              {modelsReady && (
+                <button type="button" className="primary" disabled={step2Busy} onClick={() => setStep(3)}>
+                  下一步
+                </button>
+              )}
+            </>}
+            {step === 3 && (
+              <button type="button" className="primary" disabled={completing} onClick={() => void handleComplete()}>
+                {completing ? '正在完成向导…' : '完成并进入工作区'}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export default function SetupWizard(props: SetupWizardProps) {
+  if (props.initialStatus?.deployMode === 'desktop') return <DesktopSetupWizard {...props} />;
+  return <ClassicSetupWizard {...props} />;
 }

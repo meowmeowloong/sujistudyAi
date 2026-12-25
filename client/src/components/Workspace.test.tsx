@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, listNotes, me, saveModelSlotConfig, setToken, startRun } from '../api';
+import { deleteMaterial, getAuthConfig, getLlmConfig, getPack, getRun, getVideoSummary, listActiveUploads, listAdminUsers, listMaterials, listNotes, loadSamplePack, me, saveModelSlotConfig, setToken, startRun } from '../api';
 import type { Material, NoteSummary, PackView, RunView, UserProfile } from '../api';
 import { copyText } from '../lib/clipboard';
 import { readRecentRuns, rememberRun } from '../lib/storage';
@@ -19,6 +19,7 @@ vi.mock('../api', async (importOriginal) => ({
   listAdminUsers: vi.fn(),
   listMaterials: vi.fn(),
   listNotes: vi.fn(),
+  loadSamplePack: vi.fn(),
   me: vi.fn(),
   saveModelSlotConfig: vi.fn(),
   startRun: vi.fn(),
@@ -67,6 +68,9 @@ describe('工作区模型设置与每日额度', () => {
     openWorkspace();
     const bar = document.querySelector('.app-header > .app-bar');
     expect(bar).toHaveClass('glass', 'app-bar');
+    const blur = document.querySelector('.app-header > .app-header-blur');
+    expect(blur).toHaveAttribute('aria-hidden', 'true');
+    expect(blur?.querySelectorAll(':scope > span')).toHaveLength(5);
     expect(bar).toContainElement(document.querySelector('.brand'));
     expect(bar).toContainElement(screen.getByText('测试账户'));
     expect(bar).toContainElement(screen.getByLabelText('外观主题'));
@@ -202,6 +206,43 @@ describe('复习笔记工作区', () => {
     expect(listNotes).toHaveBeenCalledTimes(2);
   });
 
+  it('空列表可载入示例课程包并打开示例笔记', async () => {
+    const sample: NoteSummary = {
+      runId: 'sample-11', title: '示例课程包', updatedAt: '2026-12-06T10:00:00Z', pointCount: 2,
+    };
+    vi.mocked(loadSamplePack).mockResolvedValueOnce(sample);
+    vi.mocked(getPack).mockResolvedValueOnce({
+      ...packFor('sample-11'),
+      pack: { ...packFor('sample-11').pack, title: '示例课程包' },
+    });
+    openWorkspace();
+    const rail = within(screen.getByRole('navigation', { name: '工作区' }));
+    const notesButton = rail.getByRole('button', { name: '复习笔记' });
+    fireEvent.click(notesButton);
+    expect(await screen.findByText('打开一份最近的复习笔记，或从材料库生成新笔记。')).toBeVisible();
+    expect(screen.getByRole('button', { name: '前往材料库' })).toBeVisible();
+    const sampleButton = screen.getByRole('button', { name: '载入示例课程包（免额度体验）' });
+    expect(sampleButton).toBeVisible();
+    fireEvent.click(sampleButton);
+    expect(await screen.findByRole('heading', { name: '示例课程包' })).toBeVisible();
+    expect(loadSamplePack).toHaveBeenCalledTimes(1);
+    expect(notesButton).toHaveAccessibleDescription('1');
+    expect(location.search).toBe('?runId=sample-11');
+    expect(readRecentRuns(profile.id)).toMatchObject([{ runId: 'sample-11', title: '示例课程包' }]);
+  });
+
+  it('载入示例课程包失败时显示错误提示', async () => {
+    vi.mocked(loadSamplePack).mockRejectedValueOnce(new Error('示例课程包暂时不可用'));
+    openWorkspace();
+    fireEvent.click(within(screen.getByRole('navigation', { name: '工作区' })).getByRole('button', { name: '复习笔记' }));
+    expect(await screen.findByText('打开一份最近的复习笔记，或从材料库生成新笔记。')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '载入示例课程包（免额度体验）' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('示例课程包暂时不可用');
+    expect(screen.getByText('打开一份最近的复习笔记，或从材料库生成新笔记。')).toBeVisible();
+    expect(loadSamplePack).toHaveBeenCalledTimes(1);
+  });
+
   it('列表请求失败时显示错误并保留本地计数，重试后显示服务端笔记', async () => {
     rememberRun(profile.id, 'local', '本地笔记');
     vi.mocked(listNotes).mockRejectedValueOnce(new Error()).mockResolvedValueOnce([note]);
@@ -279,6 +320,29 @@ describe('复习笔记工作区', () => {
     ));
     expect(location.search).toBe('?runId=old');
     expect(screen.getByRole('heading', { name: '复习笔记 old' })).toBeVisible();
+  });
+
+  it('三栏对照按钮停靠原文对照面板，关闭预览后收起并恢复原布局', async () => {
+    window.history.replaceState(null, '', '/?runId=tcp');
+    openWorkspace();
+    expect(await screen.findByRole('heading', { name: '复习笔记 tcp' })).toBeVisible();
+    const main = screen.getByRole('main');
+    const toggle = screen.getByRole('button', { name: '三栏对照' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(main).not.toHaveClass('has-preview');
+    expect(screen.queryByRole('complementary', { name: '原文对照' })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    const preview = screen.getByRole('complementary', { name: '原文对照' });
+    expect(preview).toBeVisible();
+    expect(preview).toHaveTextContent('已开启三栏对照阅读。点击左侧讲义中的证据胶囊、老师课堂叮嘱或历年原题，即可在此并排对照原文、课件与录像。');
+    expect(main).toHaveClass('has-preview');
+
+    fireEvent.click(within(preview).getByRole('button', { name: '关闭预览' }));
+    expect(screen.queryByRole('complementary', { name: '原文对照' })).toBeNull();
+    expect(main).not.toHaveClass('has-preview');
+    expect(screen.getByRole('button', { name: '三栏对照' })).toHaveAttribute('aria-pressed', 'false');
   });
 });
 

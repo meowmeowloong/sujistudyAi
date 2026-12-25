@@ -57,19 +57,26 @@ public class ImageTextRecognizer {
     }
 
     public Optional<String> recognize(byte[] imageBytes, String contentType) {
-        Optional<String> localText = recognizeLocally(imageBytes, contentType);
+        return recognize(imageBytes, contentType, null);
+    }
+
+    public Optional<String> recognize(byte[] imageBytes, String contentType, String prompt) {
+        String effectivePrompt = prompt == null || prompt.isBlank() ? PROMPT : prompt;
+        Optional<String> localText = recognizeLocally(imageBytes, contentType, prompt);
         if (localText.isPresent()) {
             return localText;
         }
-        return recognizeByVision(imageBytes, contentType);
+        return recognizeByVision(imageBytes, contentType, effectivePrompt);
     }
 
-    private Optional<String> recognizeLocally(byte[] imageBytes, String contentType) {
+    private Optional<String> recognizeLocally(byte[] imageBytes, String contentType, String prompt) {
         Path tempFile = null;
         try {
             tempFile = Files.createTempFile("sujistudy-image-", suffixOf(contentType));
             Files.write(tempFile, imageBytes);
-            String text = mergeWrappedLines(ocr.recognize(tempFile).strip());
+            String recognized = prompt == null || prompt.isBlank()
+                    ? ocr.recognize(tempFile) : ocr.recognize(tempFile, prompt);
+            String text = mergeWrappedLines(recognized == null ? "" : recognized.strip());
             if (isUsable(text)) {
                 return Optional.of(text);
             }
@@ -82,9 +89,9 @@ public class ImageTextRecognizer {
         return Optional.empty();
     }
 
-    private Optional<String> recognizeByVision(byte[] imageBytes, String contentType) {
+    private Optional<String> recognizeByVision(byte[] imageBytes, String contentType, String prompt) {
         String base64 = Base64.getEncoder().encodeToString(imageBytes);
-        UserMessage message = UserMessage.from(PROMPT, ImageContent.from(base64, contentType));
+        UserMessage message = UserMessage.from(prompt, ImageContent.from(base64, contentType));
         ChatResponse response;
         try {
             ChatModel vision = chatModelFactory == null

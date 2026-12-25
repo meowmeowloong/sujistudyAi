@@ -6,10 +6,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.entity.Pack;
 import com.sujistudy.entity.PackContrast;
 import com.sujistudy.entity.PackContrastEvidence;
+import com.sujistudy.entity.PackEmphasis;
 import com.sujistudy.entity.PackEvidence;
 import com.sujistudy.entity.PackPoint;
+import com.sujistudy.entity.PackPointQuestion;
 import com.sujistudy.entity.PackQuickRef;
 import com.sujistudy.entity.PointSupplement;
+import com.sujistudy.entity.VideoEmphasis;
+import com.sujistudy.entity.VideoEmphasisItem;
 import com.sujistudy.harness.ClaimBatch;
 import com.sujistudy.harness.ExaminerAgent;
 import com.sujistudy.harness.HarnessContext;
@@ -17,25 +21,39 @@ import com.sujistudy.harness.NoteClaim;
 import com.sujistudy.harness.QuickRefBuilder.Candidate;
 import com.sujistudy.mapper.PackContrastEvidenceMapper;
 import com.sujistudy.mapper.PackContrastMapper;
+import com.sujistudy.mapper.PackEmphasisMapper;
 import com.sujistudy.mapper.PackEvidenceMapper;
 import com.sujistudy.mapper.PackMapper;
 import com.sujistudy.mapper.PackPointMapper;
+import com.sujistudy.mapper.PackPointQuestionMapper;
 import com.sujistudy.mapper.PackQuickRefMapper;
 import com.sujistudy.mapper.PointSupplementMapper;
+import com.sujistudy.mapper.VideoEmphasisItemMapper;
+import com.sujistudy.mapper.VideoEmphasisMapper;
 import com.sujistudy.supplement.SupplementView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class PackService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(PackService.class);
 
     private final PackMapper packMapper;
     private final PackPointMapper packPointMapper;
@@ -46,13 +64,34 @@ public class PackService {
     private final PackContrastEvidenceMapper packContrastEvidenceMapper;
     private final PointSupplementMapper pointSupplementMapper;
     private final PackCache cache;
+    private final PackEmphasisMapper packEmphasisMapper;
+    private final VideoEmphasisMapper videoEmphasisMapper;
+    private final VideoEmphasisItemMapper videoEmphasisItemMapper;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private ExamFrequencyService examFrequencyService;
+    private PackPointQuestionMapper packPointQuestionMapper;
+    private StudyProgressService studyProgressService;
+    private TransactionTemplate transactionTemplate;
 
     public PackService(PackMapper packMapper, PackPointMapper packPointMapper,
                        PackEvidenceMapper packEvidenceMapper, EvidenceValidator evidenceValidator,
                        PackQuickRefMapper packQuickRefMapper, PackContrastMapper packContrastMapper,
                        PackContrastEvidenceMapper packContrastEvidenceMapper, PointSupplementMapper pointSupplementMapper,
                        PackCache cache) {
+        this(packMapper, packPointMapper, packEvidenceMapper, evidenceValidator, packQuickRefMapper,
+                packContrastMapper, packContrastEvidenceMapper, pointSupplementMapper, cache,
+                null, null, null);
+    }
+
+    @Autowired
+    public PackService(PackMapper packMapper, PackPointMapper packPointMapper,
+                       PackEvidenceMapper packEvidenceMapper, EvidenceValidator evidenceValidator,
+                       PackQuickRefMapper packQuickRefMapper, PackContrastMapper packContrastMapper,
+                       PackContrastEvidenceMapper packContrastEvidenceMapper, PointSupplementMapper pointSupplementMapper,
+                       PackCache cache,
+                       @Autowired(required = false) PackEmphasisMapper packEmphasisMapper,
+                       @Autowired(required = false) VideoEmphasisMapper videoEmphasisMapper,
+                       @Autowired(required = false) VideoEmphasisItemMapper videoEmphasisItemMapper) {
         this.packMapper = packMapper;
         this.packPointMapper = packPointMapper;
         this.packEvidenceMapper = packEvidenceMapper;
@@ -62,11 +101,49 @@ public class PackService {
         this.packContrastEvidenceMapper = packContrastEvidenceMapper;
         this.pointSupplementMapper = pointSupplementMapper;
         this.cache = cache;
+        this.packEmphasisMapper = packEmphasisMapper;
+        this.videoEmphasisMapper = videoEmphasisMapper;
+        this.videoEmphasisItemMapper = videoEmphasisItemMapper;
     }
 
-    @Transactional
-    @SuppressWarnings("unchecked")
+    @Autowired(required = false)
+    public void setExamFrequencyService(ExamFrequencyService examFrequencyService) {
+        this.examFrequencyService = examFrequencyService;
+    }
+
+    @Autowired(required = false)
+    public void setPackPointQuestionMapper(PackPointQuestionMapper packPointQuestionMapper) {
+        this.packPointQuestionMapper = packPointQuestionMapper;
+    }
+
+    @Autowired(required = false)
+    public void setStudyProgressService(StudyProgressService studyProgressService) {
+        this.studyProgressService = studyProgressService;
+    }
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
+    // 外部考频重算会调用大模型，必须在数据库事务外执行，避免桌面端 SQLite 单连接被长期占满导致 500。
     public void persist(String runId, HarnessContext ctx) {
+        Long packId = transactionTemplate != null
+                ? transactionTemplate.execute(status -> persistCore(runId, ctx))
+                : persistCore(runId, ctx);
+        if (examFrequencyService != null && packId != null) {
+            try {
+                examFrequencyService.recalculate(packId, ctx.materialIds());
+            } catch (Exception exception) {
+                LOGGER.warn("考点考频重算失败，保留已生成的复习笔记 runId={} packId={}",
+                        runId, packId, exception);
+            }
+        }
+        cache.invalidateAfterCommit(runId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Long persistCore(String runId, HarnessContext ctx) {
         Pack old = packMapper.selectOne(Wrappers.<Pack>lambdaQuery().eq(Pack::getRunId, runId));
         if (old != null) {
             for (PackPoint point : packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
@@ -89,6 +166,7 @@ public class PackService {
         packMapper.insert(pack);
 
         int order = 0;
+        List<PackPoint> insertedPoints = new ArrayList<>();
         for (ClaimBatch batch : batches == null ? List.<ClaimBatch>of() : batches) {
             String status = "INVALID".equals(batch.status()) || "PENDING_CONFIRM".equals(batch.status())
                     ? "PENDING_CONFIRM" : "DONE";
@@ -121,6 +199,7 @@ public class PackService {
                 point.setStatus(invalidEvidenceCount > 0 ? "PENDING_CONFIRM" : status);
                 point.setOrderIndex(order++);
                 packPointMapper.insert(point);
+                insertedPoints.add(point);
 
                 for (PackEvidence evidence : evidences) {
                     evidence.setPointId(point.getId());
@@ -130,7 +209,8 @@ public class PackService {
         }
         persistSupplementaryRows(pack.getId(), (List<Candidate>) ctx.getState("quickRefs"),
                 (List<ExaminerAgent.Contrast>) ctx.getState("contrasts"));
-        cache.invalidateAfterCommit(runId);
+        persistEmphasisRows(pack.getId(), insertedPoints, ctx.materialIds());
+        return pack.getId();
     }
 
     private void deleteSupplementaryRows(Long packId) {
@@ -141,6 +221,13 @@ public class PackService {
                     .eq(PackContrastEvidence::getContrastId, contrast.getId()));
         }
         packContrastMapper.delete(Wrappers.<PackContrast>lambdaQuery().eq(PackContrast::getPackId, packId));
+        if (packEmphasisMapper != null) {
+            packEmphasisMapper.delete(Wrappers.<PackEmphasis>lambdaQuery().eq(PackEmphasis::getPackId, packId));
+        }
+        if (packPointQuestionMapper != null) {
+            packPointQuestionMapper.delete(Wrappers.<PackPointQuestion>lambdaQuery()
+                    .eq(PackPointQuestion::getPackId, packId));
+        }
     }
 
     private void persistSupplementaryRows(Long packId, List<Candidate> quickRefs,
@@ -170,6 +257,122 @@ public class PackService {
             insertContrastEvidence(row.getId(), "L", contrast.leftEvidence());
             insertContrastEvidence(row.getId(), "R", contrast.rightEvidence());
         }
+    }
+
+    private void persistEmphasisRows(Long packId, List<PackPoint> points, List<Long> materialIds) {
+        if (packEmphasisMapper == null || videoEmphasisMapper == null || videoEmphasisItemMapper == null
+                || materialIds == null || materialIds.isEmpty()) {
+            return;
+        }
+        List<Long> validMaterialIds = materialIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (validMaterialIds.isEmpty()) {
+            return;
+        }
+        List<VideoEmphasis> emphases = videoEmphasisMapper.selectList(Wrappers.<VideoEmphasis>lambdaQuery()
+                .in(VideoEmphasis::getMaterialId, validMaterialIds)
+                .eq(VideoEmphasis::getStatus, "READY")
+                .orderByAsc(VideoEmphasis::getId));
+        if (emphases == null || emphases.isEmpty()) {
+            return;
+        }
+        Map<Long, VideoEmphasis> byMaterial = new HashMap<>();
+        for (VideoEmphasis emphasis : emphases) {
+            if (emphasis != null && emphasis.getMaterialId() != null) {
+                byMaterial.putIfAbsent(emphasis.getMaterialId(), emphasis);
+            }
+        }
+        int order = 0;
+        for (Long materialId : validMaterialIds) {
+            VideoEmphasis emphasis = byMaterial.get(materialId);
+            if (emphasis == null) {
+                continue;
+            }
+            List<VideoEmphasisItem> items = videoEmphasisItemMapper.selectList(
+                    Wrappers.<VideoEmphasisItem>lambdaQuery()
+                            .eq(VideoEmphasisItem::getEmphasisId, emphasis.getId())
+                            .orderByAsc(VideoEmphasisItem::getSeq)
+                            .orderByAsc(VideoEmphasisItem::getId));
+            if (items == null) {
+                continue;
+            }
+            for (VideoEmphasisItem item : items) {
+                if (item == null) {
+                    continue;
+                }
+                PackEmphasis row = new PackEmphasis();
+                row.setPackId(packId);
+                row.setMaterialId(materialId);
+                row.setPointId(bestPointId(points, item));
+                row.setCategory(item.getCategory());
+                row.setSummary(item.getSummary());
+                row.setStartMs(item.getStartMs());
+                row.setEndMs(item.getEndMs());
+                row.setOrderIndex(order++);
+                packEmphasisMapper.insert(row);
+            }
+        }
+    }
+
+    private static Long bestPointId(List<PackPoint> points, VideoEmphasisItem item) {
+        Set<String> itemBigrams = bigrams((item.getSummary() == null ? "" : item.getSummary()) + " "
+                + (item.getQuoteText() == null ? "" : item.getQuoteText()));
+        if (itemBigrams.size() < 2) {
+            return null;
+        }
+        Long bestPointId = null;
+        int bestScore = 1;
+        for (PackPoint point : points) {
+            if (point == null || point.getId() == null) {
+                continue;
+            }
+            Set<String> pointBigrams = bigrams((point.getPointName() == null ? "" : point.getPointName()) + " "
+                    + (point.getConclusion() == null ? "" : point.getConclusion()));
+            int score = 0;
+            for (String bigram : itemBigrams) {
+                if (pointBigrams.contains(bigram)) {
+                    score++;
+                }
+            }
+            if (score >= 2 && score > bestScore) {
+                bestScore = score;
+                bestPointId = point.getId();
+            }
+        }
+        return bestPointId;
+    }
+
+    static Set<String> bigrams(String text) {
+        Set<String> result = new LinkedHashSet<>();
+        if (text == null || text.isBlank()) {
+            return result;
+        }
+        String normalized = text.toLowerCase(Locale.ROOT);
+        StringBuilder run = new StringBuilder();
+        for (int i = 0; i < normalized.length(); i++) {
+            char ch = normalized.charAt(i);
+            if (Character.isLetterOrDigit(ch)) {
+                run.append(ch);
+            } else {
+                addBigrams(run, result);
+            }
+        }
+        addBigrams(run, result);
+        return result;
+    }
+
+    private static void addBigrams(StringBuilder run, Set<String> out) {
+        for (int i = 0; i < run.length(); ) {
+            int first = run.codePointAt(i);
+            int firstLength = Character.charCount(first);
+            if (i + firstLength >= run.length()) {
+                break;
+            }
+            int second = run.codePointAt(i + firstLength);
+            int secondLength = Character.charCount(second);
+            out.add(run.substring(i, i + firstLength + secondLength));
+            i += firstLength;
+        }
+        run.setLength(0);
     }
 
     private void insertContrastEvidence(Long contrastId, String side, List<Map<String, String>> items) {
@@ -275,16 +478,136 @@ public class PackService {
         List<SupplementView> supplements = pointSupplementMapper.selectList(Wrappers.<PointSupplement>lambdaQuery()
                 .eq(PointSupplement::getRunId, runId).orderByAsc(PointSupplement::getId))
                 .stream().map(row -> SupplementView.from(row, objectMapper)).toList();
-        PackView view = new PackView(pack, views, quickRefs, contrasts, supplements);
+        List<PackEmphasis> emphases = List.of();
+        if (packEmphasisMapper != null) {
+            List<PackEmphasis> rows = packEmphasisMapper.selectList(Wrappers.<PackEmphasis>lambdaQuery()
+                    .eq(PackEmphasis::getPackId, pack.getId())
+                    .orderByAsc(PackEmphasis::getOrderIndex)
+                    .orderByAsc(PackEmphasis::getId));
+            if (rows != null) {
+                emphases = rows;
+            }
+        }
+        List<PackPointQuestion> pointQuestions = List.of();
+        if (packPointQuestionMapper != null) {
+            List<PackPointQuestion> rows = packPointQuestionMapper.selectList(
+                    Wrappers.<PackPointQuestion>lambdaQuery()
+                            .eq(PackPointQuestion::getPackId, pack.getId())
+                            .orderByAsc(PackPointQuestion::getId));
+            if (rows != null) {
+                pointQuestions = rows;
+            }
+        }
+        PackView view = new PackView(pack, views, quickRefs, contrasts, supplements, emphases, pointQuestions);
         cache.put(view);
         return view;
+    }
+
+    public PackView getPack(String runId, Long userId) {
+        PackView view = getPack(runId);
+        if (studyProgressService == null || userId == null) {
+            return view;
+        }
+        return view.withMasteredPointIds(studyProgressService.getProgress(runId, userId).masteredPointIds());
+    }
+
+    @Transactional
+    public void applyReorganizedPoints(String runId, List<com.sujistudy.harness.PlannerAgent.ReorganizedItem> reorganized) {
+        Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery()
+                .eq(Pack::getRunId, runId)
+                .last("LIMIT 1"));
+        if (pack == null) {
+            throw new IllegalArgumentException("复习笔记不存在");
+        }
+        List<PackPoint> existing = packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
+                .eq(PackPoint::getPackId, pack.getId())
+                .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
+        Map<Long, PackPoint> byId = new HashMap<>();
+        for (PackPoint point : existing) {
+            byId.put(point.getId(), point);
+        }
+        List<Map<String, String>> newOutline = new ArrayList<>();
+        int order = 0;
+        for (var item : reorganized) {
+            PackPoint point = byId.get(item.id());
+            if (point == null) {
+                continue;
+            }
+            point.setSection(item.section());
+            point.setPointName(item.pointName());
+            point.setOrderIndex(order++);
+            if (item.extractedDetail() != null && !item.extractedDetail().isBlank()) {
+                String current = point.getConclusion() == null ? "" : point.getConclusion().strip();
+                if (!current.contains(item.extractedDetail().strip())) {
+                    point.setConclusion(current.isEmpty()
+                            ? item.extractedDetail().strip()
+                            : item.extractedDetail().strip() + "\n" + current);
+                }
+            }
+            packPointMapper.updateById(point);
+            newOutline.add(Map.of("section", item.section(), "point", item.pointName()));
+        }
+        pack.setStructureJson(buildStructure(newOutline));
+        packMapper.updateById(pack);
+        cache.invalidateAfterCommit(runId);
+    }
+
+    public List<com.sujistudy.harness.PlannerAgent.ReorganizedItem> listReorganizeItems(String runId) {
+        Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery()
+                .eq(Pack::getRunId, runId)
+                .last("LIMIT 1"));
+        if (pack == null) {
+            throw new IllegalArgumentException("复习笔记不存在");
+        }
+        List<PackPoint> existing = packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
+                .eq(PackPoint::getPackId, pack.getId())
+                .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
+        return existing.stream()
+                .map(p -> new com.sujistudy.harness.PlannerAgent.ReorganizedItem(
+                        p.getId(), p.getSection(), p.getPointName(), null))
+                .toList();
+    }
+
+    public void invalidateCache(String runId) {
+        cache.invalidateAfterCommit(runId);
     }
 
     public record NoteSummary(String runId, String title, String updatedAt, long pointCount) {}
 
     public record PackView(Pack pack, List<PackPointView> points,
                            List<PackQuickRef> quickRefs, List<ContrastView> contrasts,
-                           List<SupplementView> supplements) {}
+                           List<SupplementView> supplements, List<PackEmphasis> emphases,
+                           List<PackPointQuestion> pointQuestions, List<Long> masteredPointIds) {
+        public PackView(Pack pack, List<PackPointView> points,
+                        List<PackQuickRef> quickRefs, List<ContrastView> contrasts,
+                        List<SupplementView> supplements) {
+            this(pack, points, quickRefs, contrasts, supplements, List.of(), List.of(), List.of());
+        }
+
+        public PackView(Pack pack, List<PackPointView> points,
+                        List<PackQuickRef> quickRefs, List<ContrastView> contrasts,
+                        List<SupplementView> supplements, List<PackEmphasis> emphases) {
+            this(pack, points, quickRefs, contrasts, supplements, emphases, List.of(), List.of());
+        }
+
+        public PackView(Pack pack, List<PackPointView> points,
+                        List<PackQuickRef> quickRefs, List<ContrastView> contrasts,
+                        List<SupplementView> supplements, List<PackEmphasis> emphases,
+                        List<PackPointQuestion> pointQuestions) {
+            this(pack, points, quickRefs, contrasts, supplements, emphases, pointQuestions, List.of());
+        }
+
+        public PackView {
+            emphases = emphases == null ? List.of() : List.copyOf(emphases);
+            pointQuestions = pointQuestions == null ? List.of() : List.copyOf(pointQuestions);
+            masteredPointIds = masteredPointIds == null ? List.of() : List.copyOf(masteredPointIds);
+        }
+
+        public PackView withMasteredPointIds(List<Long> masteredPointIds) {
+            return new PackView(pack, points, quickRefs, contrasts, supplements, emphases, pointQuestions,
+                    masteredPointIds);
+        }
+    }
 
     public record PackPointView(PackPoint point, List<PackEvidence> evidences) {}
 

@@ -44,10 +44,16 @@ public class MagpieImageUnderstandingProvider implements ImageUnderstandingProvi
 
     @Override
     public ImageDescription describe(byte[] imageBytes, String contentType) {
+        return describe(imageBytes, contentType, null);
+    }
+
+    @Override
+    public ImageDescription describe(byte[] imageBytes, String contentType, String prompt) {
+        String effectivePrompt = prompt == null || prompt.isBlank() ? PROMPT : prompt;
         try {
             String base64 = Base64.getEncoder().encodeToString(imageBytes);
             ImageContent image = ImageContent.from(base64, contentType);
-            UserMessage message = UserMessage.from(PROMPT, image);
+            UserMessage message = UserMessage.from(effectivePrompt, image);
             VisionModel vision = chatModelFactory == null
                     ? new VisionModel(magpieChatModel, model) : chatModelFactory.currentVision(magpieChatModel, model);
             ChatResponse response = vision.chatModel().chat(message);

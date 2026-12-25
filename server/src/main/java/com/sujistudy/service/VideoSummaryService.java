@@ -12,6 +12,7 @@ import com.sujistudy.entity.VideoSegment;
 import com.sujistudy.entity.VideoSummary;
 import com.sujistudy.entity.VideoSummarySentence;
 import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
 import com.sujistudy.mapper.VideoSummaryMapper;
@@ -20,6 +21,7 @@ import com.sujistudy.model.MaterialType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +52,7 @@ public class VideoSummaryService {
     private final VideoSummarySentenceMapper sentenceMapper;
     private final LlmSupport llm;
     private final TransactionTemplate transaction;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public VideoSummaryService(MaterialMapper materialMapper, VideoSegmentMapper segmentMapper,
                                VideoSummaryMapper summaryMapper, VideoSummarySentenceMapper sentenceMapper,
@@ -61,6 +64,13 @@ public class VideoSummaryService {
         this.llm = llm;
         this.transaction = new TransactionTemplate(transactionManager);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -105,8 +115,13 @@ public class VideoSummaryService {
 
     private Generation begin(Long materialId) {
         // 首次生成和替换上传都先锁材料行，生成状态提交后再调用模型。
-        Material material = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
-                .eq(Material::getId, materialId).last("FOR UPDATE"));
+        var materialQuery = Wrappers.<Material>lambdaQuery().eq(Material::getId, materialId);
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            materialQuery.last("FOR UPDATE");
+        } else {
+            localRowLockManager.lockRow("material", materialId);
+        }
+        Material material = materialMapper.selectOne(materialQuery);
         if (material == null || material.getMaterialType() != MaterialType.VIDEO) {
             return null;
         }
@@ -187,7 +202,8 @@ public class VideoSummaryService {
                 .eq(VideoSummary::getId, summaryId)
                 .eq(VideoSummary::getStatus, previousStatus)
                 .set(VideoSummary::getStatus, status)
-                .set(VideoSummary::getError, error)) == 1;
+                .set(VideoSummary::getError, error)
+                .set(VideoSummary::getUpdatedAt, LocalDateTime.now())) == 1;
     }
 
     private void markFailed(Long summaryId, RuntimeException exception) {

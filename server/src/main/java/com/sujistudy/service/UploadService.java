@@ -5,14 +5,17 @@ import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.entity.Question;
 import com.sujistudy.entity.UploadSession;
+import com.sujistudy.entity.VideoEmphasis;
 import com.sujistudy.entity.VideoFrame;
 import com.sujistudy.entity.VideoSegment;
 import com.sujistudy.entity.VideoSummary;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.QuestionMapper;
 import com.sujistudy.mapper.UploadSessionMapper;
 import com.sujistudy.mapper.UserMapper;
+import com.sujistudy.mapper.VideoEmphasisMapper;
 import com.sujistudy.mapper.VideoFrameMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
 import com.sujistudy.mapper.VideoSummaryMapper;
@@ -22,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -63,18 +67,20 @@ public class UploadService {
     private final MaterialService materialService;
     private final UploadSessionMapper uploadSessionMapper;
     private final StorageProvider storageProvider;
-    private final PreprocessProducer preprocessProducer;
+    private TaskQueueGateway taskQueueGateway;
     private final MaterialBlockMapper materialBlockMapper;
     private final QuestionMapper questionMapper;
     private final VideoSegmentMapper videoSegmentMapper;
     private final VideoFrameMapper videoFrameMapper;
     private final VideoSummaryMapper videoSummaryMapper;
     private final UserMapper userMapper;
+    private VideoEmphasisMapper videoEmphasisMapper;
     private final TransactionTemplate failureTransaction;
     private final int maxParts;
     private final int maxActiveSessions;
     private final long maxUserStorageBytes;
     private final long expireHours;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public UploadService(MaterialMapper materialMapper, MaterialService materialService, UploadSessionMapper uploadSessionMapper,
                          StorageProvider storageProvider, PreprocessProducer preprocessProducer,
@@ -100,7 +106,7 @@ public class UploadService {
 
     @Autowired
     public UploadService(MaterialMapper materialMapper, MaterialService materialService, UploadSessionMapper uploadSessionMapper,
-                         StorageProvider storageProvider, PreprocessProducer preprocessProducer,
+                         StorageProvider storageProvider, @Nullable PreprocessProducer preprocessProducer,
                          MaterialBlockMapper materialBlockMapper, QuestionMapper questionMapper,
                          VideoSegmentMapper videoSegmentMapper, VideoFrameMapper videoFrameMapper,
                          VideoSummaryMapper videoSummaryMapper, PlatformTransactionManager transactionManager,
@@ -109,11 +115,24 @@ public class UploadService {
                          @Value("${SUJISTUDY_USER_MAX_STORAGE_BYTES:5368709120}") long maxUserStorageBytes,
                          @Value("${SUJISTUDY_UPLOAD_EXPIRE_HOURS:24}") long expireHours,
                          @Autowired(required = false) UserMapper userMapper) {
+        this(materialMapper, materialService, uploadSessionMapper, storageProvider,
+                preprocessProducer == null ? null : TaskQueueGateway.preprocessOnly(preprocessProducer),
+                materialBlockMapper, questionMapper, videoSegmentMapper, videoFrameMapper, videoSummaryMapper,
+                transactionManager, maxParts, maxActiveSessions, maxUserStorageBytes, expireHours, userMapper);
+    }
+
+    private UploadService(MaterialMapper materialMapper, MaterialService materialService, UploadSessionMapper uploadSessionMapper,
+                          StorageProvider storageProvider, @Nullable TaskQueueGateway taskQueueGateway,
+                          MaterialBlockMapper materialBlockMapper, QuestionMapper questionMapper,
+                          VideoSegmentMapper videoSegmentMapper, VideoFrameMapper videoFrameMapper,
+                          VideoSummaryMapper videoSummaryMapper, PlatformTransactionManager transactionManager,
+                          int maxParts, int maxActiveSessions, long maxUserStorageBytes, long expireHours,
+                          @Nullable UserMapper userMapper) {
         this.materialMapper = materialMapper;
         this.materialService = materialService;
         this.uploadSessionMapper = uploadSessionMapper;
         this.storageProvider = storageProvider;
-        this.preprocessProducer = preprocessProducer;
+        this.taskQueueGateway = taskQueueGateway;
         this.materialBlockMapper = materialBlockMapper;
         this.questionMapper = questionMapper;
         this.videoSegmentMapper = videoSegmentMapper;
@@ -126,6 +145,25 @@ public class UploadService {
         this.maxActiveSessions = maxActiveSessions;
         this.maxUserStorageBytes = maxUserStorageBytes;
         this.expireHours = expireHours;
+    }
+
+    @Autowired(required = false)
+    void setVideoEmphasisMapper(VideoEmphasisMapper videoEmphasisMapper) {
+        this.videoEmphasisMapper = videoEmphasisMapper;
+    }
+
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
     }
 
     @Transactional
@@ -149,8 +187,18 @@ public class UploadService {
             throw new IllegalArgumentException("文件大小不能为负数");
         }
         materialService.requireOwned(materialId, userId);
+        Long duplicateId = normalizedHash == null || !normalizedHash.startsWith("zip-sha256:") || fileSize == null ? null
+                : uploadSessionMapper.findDuplicateMaterial(userId, normalizedHash, fileSize, materialId);
+        if (duplicateId != null) {
+            throw new DuplicateMaterialException(duplicateId);
+        }
         if (userMapper != null && userId != null) {
-            userMapper.lockById(userId);
+            if (localRowLockManager.supportsSelectForUpdate()) {
+                userMapper.lockById(userId);
+            } else {
+                localRowLockManager.lockRow("user", userId);
+                userMapper.selectIdById(userId);
+            }
         }
         enforceUserUploadLimits(userId, materialId);
 
@@ -304,6 +352,11 @@ public class UploadService {
         videoFrameMapper.delete(Wrappers.<VideoFrame>lambdaQuery().eq(VideoFrame::getMaterialId, materialId));
         // 删除总结时，外键级联清理其句子。
         videoSummaryMapper.delete(Wrappers.<VideoSummary>lambdaQuery().eq(VideoSummary::getMaterialId, materialId));
+        if (videoEmphasisMapper != null) {
+            // 删除课堂重点时，外键级联清理其明细。
+            videoEmphasisMapper.delete(Wrappers.<VideoEmphasis>lambdaQuery()
+                    .eq(VideoEmphasis::getMaterialId, materialId));
+        }
 
         session.setObjectKey(completedKey);
         session.setStatus(DONE);
@@ -332,7 +385,10 @@ public class UploadService {
 
     private void publishPreprocess(PreprocessMessage message, String objectKey) {
         try {
-            preprocessProducer.publish(message);
+            if (taskQueueGateway == null) {
+                throw new IllegalStateException("预处理任务队列未初始化");
+            }
+            taskQueueGateway.enqueuePreprocess(message.materialId());
         } catch (RuntimeException exception) {
             LOGGER.error("材料 {} 预处理入队失败", message.materialId(), exception);
             // afterCommit 期间原事务资源仍绑定，需要开启新事务持久化失败状态。
@@ -445,6 +501,9 @@ public class UploadService {
 
     private void enforceStorageQuota(Long userId, Long currentMaterialId, String currentUploadId,
                                      long incomingBytes, boolean allowExactLimit) {
+        if (maxUserStorageBytes <= 0) {
+            return;
+        }
         List<Material> userMaterials = materialMapper.selectList(Wrappers.<Material>lambdaQuery()
                 .eq(Material::getUserId, userId));
         List<UploadSession> activeSessions = (userMaterials == null || userMaterials.isEmpty())
@@ -481,6 +540,9 @@ public class UploadService {
         if (userMaterials != null) {
             for (Material material : userMaterials) {
                 if (material == null || (excludedMaterialId != null && excludedMaterialId.equals(material.getId()))) {
+                    continue;
+                }
+                if (material.getLocalSourcePath() != null && !material.getLocalSourcePath().isBlank()) {
                     continue;
                 }
                 String objectKey = material.getObjectKey();
@@ -533,9 +595,13 @@ public class UploadService {
     }
 
     private UploadSession requireSession(String uploadId, Long userId, String lockClause) {
+        boolean exclusive = EXCLUSIVE_LOCK.equals(lockClause);
+        if (exclusive && !localRowLockManager.supportsSelectForUpdate()) {
+            localRowLockManager.lockRow("upload_session", uploadId);
+        }
         var query = Wrappers.<UploadSession>lambdaQuery()
                 .eq(UploadSession::getUploadId, uploadId);
-        if (lockClause != null) {
+        if (lockClause != null && localRowLockManager.supportsSelectForUpdate()) {
             query.last(lockClause);
         }
         UploadSession session = uploadSessionMapper.selectOne(query);

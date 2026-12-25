@@ -328,6 +328,19 @@ class ModelConnectivityServiceTest {
     }
 
     @Test
+    void listModelsHandlesPayloadsLargerThanDefaultProbeLimit() throws Exception {
+        String padding = "x".repeat(70 * 1024);
+        String body = "{\"data\":[{\"id\":\"magpie/model-b\",\"meta\":\"" + padding
+                + "\"},{\"id\":\"magpie/model-a\"}]}";
+        when(send()).thenReturn(response(200, body));
+
+        var result = local.listModels(7L, "http://127.0.0.1:3425/v1", fixtureKey, null);
+
+        assertTrue(result.ok());
+        assertEquals(List.of("magpie/model-a", "magpie/model-b"), result.models());
+    }
+
+    @Test
     void listModelsBlocksSsrfInCloudMode() {
         var cloud = new ModelConnectivityService(configs, auth("cloud"), client);
 

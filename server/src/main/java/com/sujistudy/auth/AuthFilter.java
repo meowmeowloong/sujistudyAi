@@ -19,7 +19,7 @@ public class AuthFilter extends OncePerRequestFilter {
     private static final String BEARER = "Bearer ";
     private static final String CLAIMS_ATTRIBUTE = AuthFilter.class.getName() + ".claims";
     private static final Pattern PREVIEW_PATH =
-            Pattern.compile("/api/materials/[0-9]+/(?:content|pages/[0-9]+|pages/[0-9]+/text)");
+            Pattern.compile("/api/materials/[0-9]+/(?:content|pages/[0-9]+|pages/[0-9]+/text|assets/[A-Za-z0-9._-]+)");
 
     private final TokenService tokens;
     private final AuthConfigService authConfig;
@@ -139,7 +139,10 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/api/auth/config")
                 || isRegistrationPath(path)
                 || path.equals("/api/setup/status")
-                || path.equals("/api/setup/initialize");
+                || path.equals("/api/setup/initialize")
+                || path.equals("/api/desktop/status")
+                || path.equals("/api/desktop/shutdown")
+                || path.equals("/api/desktop/session");
     }
 
     private static String extractBearerToken(String authorization) {

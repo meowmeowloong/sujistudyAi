@@ -43,6 +43,7 @@ import java.util.regex.Pattern;
 @RequestMapping("/api/materials")
 public class MaterialPreviewController {
 
+    private static final Pattern SAFE_ASSET_FILENAME = Pattern.compile("^[A-Za-z0-9._-]+$");
     private static final Pattern BYTE_RANGE = Pattern.compile("bytes=([0-9]+)-([0-9]*)");
     private static final long HEADER_PROBE_BYTES = 4096L;
     private static final String HEADER_X_ACCEL_REDIRECT = "X-Accel-Redirect";
@@ -177,6 +178,93 @@ public class MaterialPreviewController {
     }
 
     public record PageTextBlock(String type, String text) {
+    }
+
+    @GetMapping("/{id}/assets")
+    public List<MaterialAssetView> assets(@PathVariable("id") Long id) {
+        materialService.requireOwned(id, UserContext.require());
+        List<MaterialBlock> blocks = materialBlockMapper.selectList(Wrappers.<MaterialBlock>lambdaQuery()
+                .eq(MaterialBlock::getMaterialId, id)
+                .eq(MaterialBlock::getBlockType, "IMAGE")
+                .orderByAsc(MaterialBlock::getBlockIndex));
+        if (blocks == null || blocks.isEmpty()) {
+            return List.of();
+        }
+        String prefix = "materials/" + id + "/assets/";
+        List<MaterialAssetView> result = new ArrayList<>();
+        for (MaterialBlock block : blocks) {
+            String raw = block.getText();
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            try {
+                JsonNode meta = objectMapper.readTree(raw);
+                String objectKey = meta.path("objectKey").asText("");
+                if (!objectKey.startsWith(prefix)) {
+                    continue;
+                }
+                String filename = meta.path("filename").asText(objectKey.substring(prefix.length()));
+                String ocrText = meta.path("ocrText").isTextual() ? meta.path("ocrText").asText() : null;
+                String ocrStatus = meta.path("ocrStatus").isTextual() ? meta.path("ocrStatus").asText() : null;
+                String section = meta.path("section").isTextual() ? meta.path("section").asText() : null;
+                String anchorText = meta.path("anchorText").isTextual() ? meta.path("anchorText").asText() : null;
+                Integer lineNo = meta.path("lineNo").canConvertToInt() ? meta.path("lineNo").asInt() : null;
+                Integer width = meta.path("width").canConvertToInt() ? meta.path("width").asInt() : null;
+                Integer height = meta.path("height").canConvertToInt() ? meta.path("height").asInt() : null;
+                Long sizeBytes = meta.path("sizeBytes").canConvertToLong() ? meta.path("sizeBytes").asLong() : null;
+                result.add(new MaterialAssetView(objectKey, filename, width, height, sizeBytes,
+                        lineNo, section, anchorText, ocrText, ocrStatus));
+            } catch (JsonProcessingException ignored) {
+                // 非 JSON 图片块属于页面渲染占位或旧路径，不列入正文资产清单。
+            }
+        }
+        return result;
+    }
+
+    @GetMapping("/{id}/assets/{filename}")
+    public ResponseEntity<byte[]> asset(@PathVariable("id") Long id, @PathVariable("filename") String filename) {
+        materialService.requireOwned(id, UserContext.require());
+        if (filename == null || filename.isBlank() || filename.startsWith(".")
+                || filename.contains("..") || !SAFE_ASSET_FILENAME.matcher(filename).matches()) {
+            throw new IllegalArgumentException("非法资产文件名");
+        }
+        String objectKey = "materials/" + id + "/assets/" + filename;
+        byte[] bytes;
+        try {
+            bytes = readObject(objectKey, "读取材料图片失败");
+        } catch (RuntimeException exception) {
+            throw new MaterialNotFoundException("材料图片不存在：" + filename);
+        }
+        if (bytes == null || bytes.length == 0) {
+            throw new MaterialNotFoundException("材料图片不存在：" + filename);
+        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+                .contentType(assetMediaType(bytes, filename))
+                .body(bytes);
+    }
+
+    private static MediaType assetMediaType(byte[] bytes, String filename) {
+        String contentType = DocumentFormat.imageContentType(bytes);
+        if (contentType != null) {
+            return MediaType.valueOf(contentType);
+        }
+        String lower = filename.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+            return MediaType.IMAGE_JPEG;
+        }
+        if (lower.endsWith(".gif")) {
+            return MediaType.IMAGE_GIF;
+        }
+        if (lower.endsWith(".webp")) {
+            return MediaType.valueOf("image/webp");
+        }
+        return MediaType.IMAGE_PNG;
+    }
+
+    public record MaterialAssetView(String objectKey, String filename, Integer width, Integer height,
+                                    Long sizeBytes, Integer lineNo, String section, String anchorText,
+                                    String ocrText, String ocrStatus) {
     }
 
     @GetMapping("/{id}/content")

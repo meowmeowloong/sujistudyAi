@@ -143,3 +143,150 @@ describe('App 登录弹窗', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('App 桌面端免登录与向导', () => {
+  const desktopProfile = {
+    id: 9,
+    username: 'desktop',
+    role: 'ADMIN',
+    quota: { limit: 0, used: 0, remaining: 0, unlimited: true },
+    llm: { configured: true, baseUrl: 'https://api.example.com/v1', model: 'chat-model', keyMask: '***' },
+    hasChatModel: true,
+  };
+
+  function desktopWorkspaceRoutes(url: string) {
+    if (url === '/api/me') return jsonResponse(desktopProfile);
+    if (url === '/api/materials') return jsonResponse([]);
+    if (url === '/api/uploads/active') return jsonResponse([]);
+    if (url === '/api/assistant/sessions') return jsonResponse([]);
+    if (url === '/api/ilearn/session') return jsonResponse({ error: '未登录' }, 404);
+    return jsonResponse({}, 404);
+  }
+
+  it('已初始化桌面端且无 token 时自动建立本机会话并直入工作区，同时隐藏管理后台', async () => {
+    let resolveSession!: (response: Response) => void;
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/setup/status') {
+        return jsonResponse({
+          initialized: true,
+          deployMode: 'desktop',
+          registrationMode: 'off',
+          allowedEmailDomains: [],
+          defaultDailyQuota: 20,
+        });
+      }
+      if (url === '/api/desktop/session') {
+        return new Promise<Response>((resolve) => { resolveSession = resolve; });
+      }
+      return desktopWorkspaceRoutes(url);
+    });
+
+    render(<App />);
+
+    const loading = await screen.findByText('正在建立桌面端本机会话…');
+    expect(loading).toBeVisible();
+    expect(loading.closest('.panel')).toHaveClass('glass');
+    expect(screen.queryByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith('/api/desktop/session', expect.objectContaining({ method: 'POST' }));
+
+    await act(async () => resolveSession(jsonResponse({
+      token: 'desktop-auto-token',
+      previewToken: 'desktop-preview-token',
+      user: { id: 9, username: 'desktop', role: 'ADMIN' },
+      onboardingCompleted: true,
+    })));
+
+    expect(await screen.findByRole('heading', { name: '材料库' }, { timeout: 5000 })).toBeVisible();
+    expect(getToken()).toBe('desktop-auto-token');
+    expect(screen.queryByRole('button', { name: '登录' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '管理后台' })).toBeNull();
+  });
+
+  it('桌面端自动会话失败时展示错误与重试按钮，重试成功后进入工作区', async () => {
+    let sessionCalls = 0;
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/setup/status') {
+        return jsonResponse({
+          initialized: true,
+          deployMode: 'desktop',
+          registrationMode: 'off',
+          allowedEmailDomains: [],
+          defaultDailyQuota: 20,
+        });
+      }
+      if (url === '/api/desktop/session') {
+        sessionCalls += 1;
+        if (sessionCalls === 1) return jsonResponse({ error: '本机会话暂时不可用' }, 503);
+        return jsonResponse({
+          token: 'desktop-retry-token',
+          user: { id: 9, username: 'desktop', role: 'ADMIN' },
+          onboardingCompleted: true,
+        });
+      }
+      return desktopWorkspaceRoutes(url);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('本机会话暂时不可用');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByRole('heading', { name: '材料库' }, { timeout: 5000 })).toBeVisible();
+    expect(getToken()).toBe('desktop-retry-token');
+    expect(sessionCalls).toBe(2);
+  });
+
+  it('未初始化的桌面端直接渲染三步启程向导', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/setup/status') {
+        return jsonResponse({
+          initialized: false,
+          deployMode: 'desktop',
+          registrationMode: 'off',
+          allowedEmailDomains: [],
+          defaultDailyQuota: 20,
+        });
+      }
+      if (url === '/api/desktop/status') {
+        return jsonResponse({
+          deployMode: 'desktop',
+          dataDir: 'C:\\Users\\34321\\SujiStudyAI',
+          onboardingCompleted: false,
+          usingTrialGateway: false,
+          trialGatewayConfigured: true,
+          trialGatewayUrl: 'https://trial.example',
+          trialRemainingUnits: 0,
+          trialLimitUnits: 10,
+          machineCodeHash: 'a'.repeat(64),
+          modelsConfigured: false,
+          ffmpeg: {
+            available: false,
+            installing: false,
+            downloadConfigured: true,
+            progressPercent: 0,
+            downloadProgressPercent: 0,
+            phase: 'IDLE',
+            lastError: null,
+            ffmpeg: { available: false, source: 'missing', path: null, version: null },
+            ffprobe: { available: false, source: 'missing', path: null, version: null },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: '欢迎使用速吉学习桌面端' })).toBeVisible();
+    expect(screen.getByText('本机工作区就绪')).toBeVisible();
+    expect(screen.getByText('选择模型来源')).toBeVisible();
+    expect(screen.getByText('本机依赖体检与完成')).toBeVisible();
+    expect(await screen.findByText('C:\\Users\\34321\\SujiStudyAI')).toBeVisible();
+    expect(screen.getByRole('button', { name: '开始配置' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: '欢迎使用速吉学习' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '把一学期的材料变成能追问的笔记' })).toBeNull();
+  });
+});

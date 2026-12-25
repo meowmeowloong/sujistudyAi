@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Copy, Send, Square } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, GitBranch, Send, Square } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { HTMLAttributes, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { getKnowledge } from './api';
@@ -106,7 +106,7 @@ export default function AssistantPanel({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const [copyResult, setCopyResult] = useState<{ index: number; success: boolean } | null>(null);
-  const { sessions, active, live, stopped, draft, error, loadingSessions, creating, deleting } = assistant;
+  const { sessions, active, live, stopped, draft, error, loadingSessions, creating, deleting, branching } = assistant;
   const { sessionId, runId, exchanges, failed } = active;
   const loadingMessages = exchanges === null;
   const confirming = !!sessionId && confirmingDelete === sessionId;
@@ -165,7 +165,10 @@ export default function AssistantPanel({
     <header className="assistant-heading" {...headerPointerHandlers}>
       <div className="assistant-heading-title">
         <Heading id={headingId} tabIndex={fullPage ? -1 : undefined}>AI 助手</Heading>
-        <p className="assistant-context" title={contextTitle ?? undefined}>{contextTitle || '通用助手'}</p>
+        <div className="assistant-context-row">
+          <p className="assistant-context" title={contextTitle ?? undefined}>{contextTitle || '通用助手'}</p>
+          {active.parentSessionId && <span className="assistant-branch-badge">分支子对话</span>}
+        </div>
       </div>
       <div className="assistant-heading-actions">{headerActions}</div>
     </header>
@@ -176,7 +179,7 @@ export default function AssistantPanel({
         placeholder="选择历史会话"
         options={sessions.map((session) => ({
           value: session.sessionId,
-          label: `${session.title}（${session.messageCount} 条消息）`,
+          label: `${session.parentSessionId ? '↳ 分支子对话 · ' : ''}${session.title}（${session.messageCount} 条消息）`,
           disabled: deleting === session.sessionId,
         }))}
         onChange={onSelect}
@@ -219,6 +222,7 @@ export default function AssistantPanel({
         <ol className="assistant-messages">
           {exchanges?.map(({ question, reply, tools }, index) => {
             const copied = copyResult?.index === index ? copyResult : null;
+            const branchMessageId = reply?.messageId ?? null;
             return <li className="assistant-turn" key={index}>
               {question !== undefined && <p className="assistant-question preserve">{question}</p>}
               {(reply || tools?.length) ? <div className="assistant-answer">
@@ -230,13 +234,25 @@ export default function AssistantPanel({
                       onClick={(event) => followLink(event, onNavigate)}>{pointName}</a>
                   </li>)}
                 </ul>}
-                {reply?.answer && <button type="button" className="assistant-copy" onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  void copyAnswer(index, reply.answer);
-                }}>
-                  {copied?.success ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                  <span aria-live="polite">{copied ? copied.success ? '已复制回答' : '复制失败，重试' : '复制回答'}</span>
-                </button>}
+                {reply?.answer && <div className="assistant-turn-actions">
+                  <button type="button" className="assistant-copy" onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    void copyAnswer(index, reply.answer);
+                  }}>
+                    {copied?.success ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                    <span aria-live="polite">{copied ? copied.success ? '已复制回答' : '复制失败，重试' : '复制回答'}</span>
+                  </button>
+                  {branchMessageId != null && <button type="button" className="assistant-branch"
+                    disabled={!!live || creating || !!branching || !!deleting}
+                    title={`从第 ${index + 1} 轮分支对话`}
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      void assistant.branchFromMessage(branchMessageId);
+                    }}>
+                    <GitBranch aria-hidden="true" />
+                    <span>从这里分支对话</span>
+                  </button>}
+                </div>}
               </div> : null}
             </li>;
           })}

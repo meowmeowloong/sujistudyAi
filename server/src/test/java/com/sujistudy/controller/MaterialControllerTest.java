@@ -8,10 +8,13 @@ import com.sujistudy.service.FrameOcrService;
 import com.sujistudy.service.MaterialPreprocessService;
 import com.sujistudy.service.MaterialService;
 import com.sujistudy.service.OperationGuardService;
+import com.sujistudy.service.QuotaExhaustedException;
+import com.sujistudy.service.QuotaService;
 import com.sujistudy.service.VideoSummaryService;
 import com.sujistudy.service.VideoSummaryService.SentenceView;
 import com.sujistudy.service.VideoSummaryService.SummaryView;
 import com.sujistudy.service.VideoTranscriptionService;
+import com.sujistudy.llm.ChatModelFactory;
 import com.sujistudy.videoimport.VideoImportUnsupportedException;
 import com.sujistudy.videoimport.VideoUrlImportService;
 import org.junit.jupiter.api.AfterEach;
@@ -30,7 +33,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -72,6 +77,12 @@ class MaterialControllerTest {
 
     @Mock
     private StringRedisTemplate guardRedis;
+
+    @Mock
+    private QuotaService quotaService;
+
+    @Mock
+    private ChatModelFactory chatModelFactory;
 
     private MockMvc mockMvc;
 
@@ -121,7 +132,171 @@ class MaterialControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json("""
                         {"error":"材料类型无效"}
-                        """, true));
+                """, true));
+    }
+
+    @Test
+    void createsMaterialWithNormalizedOcrPagesSpec() throws Exception {
+        Material material = new Material();
+        material.setId(2L);
+        material.setMaterialType(MaterialType.LECTURE_PDF);
+        material.setTitle("第1章");
+        material.setOcrPagesSpec("1-5,8");
+        when(materialService.create("LECTURE_PDF", "第1章", 7L, "1-5,8")).thenReturn(material);
+
+        mockMvc.perform(post("/api/materials")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"type":"LECTURE_PDF","title":"第1章","ocrPagesSpec":" 1 - 5 ， 8 "}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(2))
+                .andExpect(jsonPath("$.ocrPagesSpec").value("1-5,8"));
+
+        verify(materialService).create("LECTURE_PDF", "第1章", 7L, "1-5,8");
+    }
+
+    @Test
+    void rejectsInvalidOcrPagesSpecOnCreate() throws Exception {
+        mockMvc.perform(post("/api/materials")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"type":"LECTURE_PDF","title":"第1章","ocrPagesSpec":"5-2"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("页码")));
+
+        verifyNoInteractions(materialService);
+    }
+
+    @Test
+    void createMaterialRequestKeepsLegacyFourArgumentConstructor() {
+        var request = new MaterialController.CreateMaterialRequest("第1章", MaterialType.PAST_EXAM, "a.pdf", 100L);
+
+        assertThat(request.type()).isEqualTo("PAST_EXAM");
+        assertThat(request.title()).isEqualTo("第1章");
+        assertThat(request.fileName()).isEqualTo("a.pdf");
+        assertThat(request.fileSize()).isEqualTo(100L);
+        assertThat(request.ocrPagesSpec()).isNull();
+    }
+
+    @Test
+    void ocrPagesRecognizesRequestedPagesForPdfMaterial() throws Exception {
+        Material material = pdfMaterial(MaterialType.LECTURE_PDF, "READY");
+        when(materialService.requireOwned(1L, 7L)).thenReturn(material);
+        when(quotaService.admit(7L)).thenReturn(new QuotaService.Admission(5, false));
+        when(chatModelFactory.withCurrent(eq(false), any())).thenAnswer(invocation ->
+                ((Supplier<?>) invocation.getArgument(1)).get());
+        when(extractionService.ocrPages(1L, "2-3"))
+                .thenReturn(new ExtractionService.PageOcrResult(material, List.of(2, 3), 4));
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":" 2 - 3 "}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.material.id").value(1))
+                .andExpect(jsonPath("$.processedPages[0]").value(2))
+                .andExpect(jsonPath("$.processedPages[1]").value(3))
+                .andExpect(jsonPath("$.updatedBlocks").value(4));
+
+        verify(quotaService).admit(7L);
+        verify(extractionService).ocrPages(1L, "2-3");
+        verify(preprocessService).refreshAfterOcr(1L);
+    }
+
+    @Test
+    void ocrPagesReturns429WhenQuotaIsExhausted() throws Exception {
+        Material material = pdfMaterial(MaterialType.PAST_EXAM, "READY");
+        when(materialService.requireOwned(1L, 7L)).thenReturn(material);
+        when(quotaService.admit(7L)).thenThrow(new QuotaExhaustedException());
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":"1"}
+                                """))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("QUOTA_EXHAUSTED"));
+
+        verifyNoInteractions(extractionService, preprocessService);
+    }
+
+    @Test
+    void ocrPagesRejectsForeignMaterialBeforeAdmission() throws Exception {
+        when(materialService.requireOwned(1L, 7L))
+                .thenThrow(new ExtractionService.MaterialNotFoundException("材料不存在"));
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":"1"}
+                                """))
+                .andExpect(status().isNotFound());
+
+        verifyNoInteractions(quotaService, extractionService, preprocessService);
+    }
+
+    @Test
+    void ocrPagesRejectsNonPdfMaterials() throws Exception {
+        Material video = pdfMaterial(MaterialType.VIDEO, "READY");
+        when(materialService.requireOwned(1L, 7L)).thenReturn(video);
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":"1"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("PDF")));
+
+        verifyNoInteractions(quotaService, extractionService, preprocessService);
+    }
+
+    @Test
+    void ocrPagesRejectsProcessingMaterial() throws Exception {
+        Material material = pdfMaterial(MaterialType.QUIZ, "PROCESSING");
+        when(materialService.requireOwned(1L, 7L)).thenReturn(material);
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":"1"}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(quotaService, extractionService, preprocessService);
+    }
+
+    @Test
+    void ocrPagesRejectsInvalidPagesSpecBeforeQuotaAdmission() throws Exception {
+        Material material = pdfMaterial(MaterialType.LECTURE_PDF, "READY");
+        when(materialService.requireOwned(1L, 7L)).thenReturn(material);
+
+        ocrMvc().perform(post("/api/materials/1/ocr-pages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pagesSpec":"1,,3"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("页码")));
+
+        verifyNoInteractions(quotaService, extractionService, preprocessService);
+    }
+
+    private static Material pdfMaterial(MaterialType type, String status) {
+        Material material = new Material();
+        material.setId(1L);
+        material.setMaterialType(type);
+        material.setStatus(status);
+        material.setObjectKey("materials/1/object");
+        return material;
+    }
+
+    private MockMvc ocrMvc() {
+        return MockMvcBuilders.standaloneSetup(new MaterialController(materialService, extractionService,
+                transcriptionService, frameOcrService, preprocessService, quotaService, chatModelFactory)).build();
     }
 
     @Test

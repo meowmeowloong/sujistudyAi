@@ -64,11 +64,16 @@ class MaterialIndexServiceTest {
     void indexesDocumentBlocks(MaterialType type) {
         givenMaterial(type);
         String text = "向量索引支持课程问答。";
-        when(blocks.selectList(any())).thenReturn(List.of(block(11L, text), block(12L, "  \n")));
-        var vectors = List.of(new float[1024]);
-        when(embedding.embed(List.of(text))).thenReturn(vectors);
+        MaterialBlock rawImage = block(13L, "{\"objectKey\":\"materials/7/assets/raw.png\"}");
+        rawImage.setBlockType("IMAGE");
+        MaterialBlock ocrImage = block(14L, "{\"objectKey\":\"materials/7/assets/q.png\",\"section\":\"CRC\",\"ocrText\":\"求生成多项式\"}");
+        ocrImage.setBlockType("IMAGE");
+        when(blocks.selectList(any())).thenReturn(List.of(block(11L, text), block(12L, "  \n"), rawImage, ocrImage));
+        String expectedOcrText = "[图片识别 · CRC]\n求生成多项式";
+        var vectors = List.of(new float[1024], new float[1024]);
+        when(embedding.embed(List.of(text, expectedOcrText))).thenReturn(vectors);
 
-        assertThat(service.indexMaterial(MATERIAL_ID)).isEqualTo(1);
+        assertThat(service.indexMaterial(MATERIAL_ID)).isEqualTo(2);
 
         var query = ArgumentCaptor.<LambdaQueryWrapper<MaterialBlock>>captor();
         var chunks = ArgumentCaptor.<List<Chunk>>captor();
@@ -77,16 +82,11 @@ class MaterialIndexServiceTest {
         order.verify(blocks).selectList(query.capture());
         order.verify(qdrant).ensureCollection();
         order.verify(qdrant).deleteByMaterial(MATERIAL_ID);
-        order.verify(embedding).embed(List.of(text));
+        order.verify(embedding).embed(List.of(text, expectedOcrText));
         order.verify(qdrant).upsert(chunks.capture(), eq(vectors));
         assertMaterialScope(query.getValue());
-        assertThat(query.getValue().getSqlSegment()).contains("block_type <>");
-        assertThat(query.getValue().getParamNameValuePairs()).containsValue("IMAGE");
-        assertThat(chunks.getValue()).singleElement().satisfies(chunk -> {
-            assertThat(chunk.chunkType()).isEqualTo(Chunk.ChunkType.BLOCK);
-            assertThat(chunk.sourceId()).isEqualTo(11L);
-            assertThat(chunk.text()).isEqualTo(text);
-        });
+        assertThat(chunks.getValue()).extracting(Chunk::sourceId).containsExactly(11L, 14L);
+        assertThat(chunks.getValue()).extracting(Chunk::text).containsExactly(text, expectedOcrText);
         verifyNoInteractions(segments);
     }
 
@@ -128,12 +128,22 @@ class MaterialIndexServiceTest {
 
     @ParameterizedTest
     @EnumSource(value = MaterialType.class, names = {"QUIZ", "ASSIGNMENT", "PAST_EXAM"})
-    void skipsQuestionMaterials(MaterialType type) {
+    void indexesQuestionMaterialsIncludingOcrImages(MaterialType type) {
         givenMaterial(type);
+        MaterialBlock stem = block(21L, "1. 简述三次握手");
+        MaterialBlock ocr = block(22L, "{\"objectKey\":\"materials/7/assets/q.png\",\"ocrText\":\"2. 求最小帧长\"}");
+        ocr.setBlockType("IMAGE");
+        when(blocks.selectList(any())).thenReturn(List.of(stem, ocr));
+        String expectedOcr = "[图片识别文字]\n2. 求最小帧长";
+        var vectors = List.of(new float[1024], new float[1024]);
+        when(embedding.embed(List.of("1. 简述三次握手", expectedOcr))).thenReturn(vectors);
 
-        assertThat(service.indexMaterial(MATERIAL_ID)).isZero();
+        assertThat(service.indexMaterial(MATERIAL_ID)).isEqualTo(2);
 
-        verifyNoInteractions(blocks, segments, embedding, qdrant);
+        verify(qdrant).ensureCollection();
+        verify(qdrant).deleteByMaterial(MATERIAL_ID);
+        verify(qdrant).upsert(any(), eq(vectors));
+        verifyNoInteractions(segments);
     }
 
     @Test

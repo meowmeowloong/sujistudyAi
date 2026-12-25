@@ -1,16 +1,19 @@
 package com.sujistudy.auth;
 
+import com.sujistudy.cache.InMemoryExpiringCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -28,9 +31,11 @@ public class LoginRateLimiter {
                     + "if current == 1 then redis.call('expire', KEYS[1], ARGV[1]) end; return current",
             Long.class);
 
+    @Nullable
     private final StringRedisTemplate redis;
+    private final InMemoryExpiringCache memory = new InMemoryExpiringCache(2048);
 
-    public LoginRateLimiter(StringRedisTemplate redis) {
+    public LoginRateLimiter(@Nullable StringRedisTemplate redis) {
         this.redis = redis;
     }
 
@@ -51,6 +56,9 @@ public class LoginRateLimiter {
     }
 
     private boolean allowKey(String key) {
+        if (redis == null) {
+            return memory.increment(key, Duration.ofSeconds(60)) <= MAX_ATTEMPTS;
+        }
         try {
             Long attempts = redis.execute(COUNT_ATTEMPT, List.of(key), WINDOW_SECONDS);
             return attempts == null || attempts <= MAX_ATTEMPTS;

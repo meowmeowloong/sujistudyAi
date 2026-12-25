@@ -1,0 +1,732 @@
+{
+  "title": "计算机网络核心考点速成（脱敏示例课）",
+  "materials": [
+    {
+      "type": "LECTURE",
+      "title": "计算机网络高频考点精讲讲义（示例）",
+      "objectKey": "sample/lecture-cn.pdf",
+      "pageCount": 18,
+      "status": "READY",
+      "blocks": [
+        {
+          "blockType": "TITLE",
+          "pageNo": 1,
+          "blockIndex": 0,
+          "text": "第一章：数据链路层与局域网 —— CSMA/CD 与争用期"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 1,
+          "blockIndex": 1,
+          "text": "以太网使用 CSMA/CD 进行介质访问控制：先听后发、边发边听、碰撞停发、随机重发。争用期记为 2τ，最小帧长满足 Lmin = 2τ · R；10 Mbps 以太网取 2τ = 51.2 μs 时最小帧长为 64 字节。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 2,
+          "blockIndex": 0,
+          "text": "以太网交换机自学习与 VLAN 隔离"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 2,
+          "blockIndex": 1,
+          "text": "交换机根据源 MAC 地址学习端口映射；查表命中则单播转发，未命中则向除入端口外的所有端口泛洪。VLAN 用于隔离广播域。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 3,
+          "blockIndex": 0,
+          "text": "差错检测与 CRC"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 3,
+          "blockIndex": 1,
+          "text": "CRC 通过生成多项式做模 2 除法得到 FCS，接收端余数为 0 认为无差错；以太网使用 CRC-32，只能检错不能纠错。最小帧长保证碰撞信号在发送结束前返回。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 4,
+          "blockIndex": 0,
+          "text": "第二章：网络层与 IP 路由 —— IP 子网划分与广播地址"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 4,
+          "blockIndex": 1,
+          "text": "网络地址 = IP 地址 AND 子网掩码。/26 掩码为 255.255.255.192，块大小为 64；192.168.10.130 所在子网为 192.168.10.128/26，广播地址为 192.168.10.191。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 5,
+          "blockIndex": 0,
+          "text": "CIDR、路由聚合与最长前缀匹配"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 5,
+          "blockIndex": 1,
+          "text": "CIDR 用 a.b.c.d/p 表示前缀长度 p。转发时执行最长前缀匹配，选择前缀最长的匹配条目；默认路由 0.0.0.0/0 兜底。数据报网络逐包独立选路，虚电路网络先建立连接再按虚电路号转发。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 6,
+          "blockIndex": 0,
+          "text": "第三章：传输层可靠传输与拥塞控制 —— 复用分用与 TCP/UDP"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 6,
+          "blockIndex": 1,
+          "text": "发送方多个应用进程共用传输层为复用，接收方按目的端口号交付应用进程为分用。TCP 面向连接、可靠字节流，主动关闭方进入 TIME_WAIT 等待 2MSL；UDP 无连接、首部 8 字节。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 7,
+          "blockIndex": 0,
+          "text": "TCP 滑动窗口与流量控制"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 7,
+          "blockIndex": 1,
+          "text": "接收方在 TCP 首部窗口字段通告接收窗口 rwnd，发送窗口 swnd = min(cwnd, rwnd)。rwnd = 0 时发送方暂停发送并启动零窗口探测。"
+        },
+        {
+          "blockType": "TITLE",
+          "pageNo": 8,
+          "blockIndex": 0,
+          "text": "TCP 拥塞控制与快重传快恢复"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 8,
+          "blockIndex": 1,
+          "text": "慢开始阶段 cwnd 从 1 个 MSS 指数增长，达到 ssthresh 后进入拥塞避免线性增长；收到 3 个重复确认触发快重传并令 ssthresh = cwnd/2，超时则重新慢开始。"
+        }
+      ]
+    },
+    {
+      "type": "PAST_EXAM",
+      "title": "2024 计算机网络期末真题卷（脱敏示例）",
+      "objectKey": "sample/past-exam-2024-cn.pdf",
+      "pageCount": 6,
+      "status": "READY",
+      "blocks": [
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 1,
+          "blockIndex": 0,
+          "text": "第 1 题（单选）在 10 Mbps 以太网中，争用期为 51.2 μs，按 CSMA/CD 协议计算的最小帧长是多少字节？"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 2,
+          "blockIndex": 0,
+          "text": "第 2 题（简答）某网络使用 192.168.10.0/24，现划分为 /26 子网。请写出 192.168.10.130 所在子网的网络地址与广播地址，并说明路由器进行最长前缀匹配的过程。"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 3,
+          "blockIndex": 0,
+          "text": "第 3 题（简答）说明 TCP 流量控制与拥塞控制的区别，并写出慢开始、拥塞避免和快重传阶段中 cwnd 与 ssthresh 的主要变化。"
+        }
+      ]
+    },
+    {
+      "type": "QUIZ",
+      "title": "传输层与网络层随堂小测（示例）",
+      "objectKey": "sample/quiz-transport-network.pdf",
+      "pageCount": 3,
+      "status": "READY",
+      "blocks": [
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 1,
+          "blockIndex": 0,
+          "text": "第 1 题（单选）以太网交换机收到一个目的 MAC 地址不在转发表中的单播帧时，会执行哪种操作？"
+        },
+        {
+          "blockType": "PARAGRAPH",
+          "pageNo": 2,
+          "blockIndex": 0,
+          "text": "第 2 题（单选）下列关于传输层复用与分用的说法，正确的是哪一项？"
+        }
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "materialIndex": 1,
+      "questionNo": "1",
+      "questionType": "单选",
+      "section": "第一章：数据链路层与局域网",
+      "stem": "在 10 Mbps 以太网中，争用期（双程传播时延）为 51.2 μs，按 CSMA/CD 协议计算的最小帧长是多少字节？",
+      "options": ["A. 32", "B. 64", "C. 128", "D. 1518"],
+      "answer": "B",
+      "pageNo": 1,
+      "blockIndex": 0
+    },
+    {
+      "materialIndex": 1,
+      "questionNo": "2",
+      "questionType": "简答",
+      "section": "第二章：网络层与 IP 路由",
+      "stem": "某网络使用 192.168.10.0/24，现划分为 /26 子网。请写出 192.168.10.130 所在子网的网络地址与广播地址，并说明路由器进行最长前缀匹配的过程。",
+      "options": null,
+      "answer": "192.168.10.128/26 为所在子网，广播地址为 192.168.10.191；最长前缀匹配会从匹配目的地址的路由条目中选择前缀最长的一条作为转发依据。",
+      "pageNo": 2,
+      "blockIndex": 0
+    },
+    {
+      "materialIndex": 1,
+      "questionNo": "3",
+      "questionType": "简答",
+      "section": "第三章：传输层可靠传输与拥塞控制",
+      "stem": "说明 TCP 流量控制与拥塞控制的区别，并写出慢开始、拥塞避免和快重传阶段中 cwnd 与 ssthresh 的主要变化。",
+      "options": null,
+      "answer": "流量控制关注接收方缓存，通过接收窗口 rwnd 限制发送速率；拥塞控制关注网络负载，通过 cwnd 与 ssthresh 调整发送窗口。慢开始阶段 cwnd 指数增长，达到 ssthresh 后按线性增长；收到 3 个重复确认时触发快重传，将 ssthresh 减半并进入快恢复。",
+      "pageNo": 3,
+      "blockIndex": 0
+    },
+    {
+      "materialIndex": 2,
+      "questionNo": "1",
+      "questionType": "单选",
+      "section": "第一章：数据链路层与局域网",
+      "stem": "以太网交换机收到一个目的 MAC 地址不在转发表中的单播帧时，会执行哪种操作？",
+      "options": ["A. 直接丢弃该帧", "B. 向除入端口外的所有端口泛洪", "C. 只向默认网关端口转发", "D. 修改源 MAC 地址后广播"],
+      "answer": "B",
+      "pageNo": 1,
+      "blockIndex": 0
+    },
+    {
+      "materialIndex": 2,
+      "questionNo": "2",
+      "questionType": "单选",
+      "section": "第三章：传输层可靠传输与拥塞控制",
+      "stem": "下列关于传输层复用与分用的说法，正确的是哪一项？",
+      "options": ["A. 复用指接收方根据端口号把数据交付给对应应用进程", "B. 分用指接收方根据端口号把数据交付给对应应用进程", "C. UDP 通过确认与重传保证可靠交付", "D. TCP 首部中没有端口号字段"],
+      "answer": "B",
+      "pageNo": 2,
+      "blockIndex": 0
+    }
+  ],
+  "sections": [
+    "第一章：数据链路层与局域网",
+    "第二章：网络层与 IP 路由",
+    "第三章：传输层可靠传输与拥塞控制"
+  ],
+  "points": [
+    {
+      "section": "第一章：数据链路层与局域网",
+      "pointName": "CSMA/CD 与争用期",
+      "conclusion": "CSMA/CD 依靠**载波监听**、**多点接入**与**碰撞检测**工作。争用期记为 $2\\tau$，最小帧长必须满足：\n\n$$L_{\\min} = 2\\tau \\cdot R$$\n\n取 $R = 10\\text{ Mbps}$、$2\\tau = 51.2\\mu s$，则 $L_{\\min} = 64\\text{ B}$。帧过短会在发送完毕后仍可能发生碰撞，因此以太网规定最短帧长为 64 字节。",
+      "examPaperHits": 2,
+      "pastExamHits": 1,
+      "totalQuestionHits": 3,
+      "examHeatScore": 3.75,
+      "examYears": ["2024", "2023", "2022"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 1,
+          "snippet": "### CSMA/CD 争用期与最小帧长\n\n以太网使用 **CSMA/CD** 进行介质访问控制：发送前先监听信道，忙则等待；发送中持续检测碰撞，一旦发现碰撞立即停止发送并退避重试。\n\n- 争用期（碰撞窗口）记为 $2\\tau$，必须保证帧的发送时间不短于争用期。\n- 最小帧长公式：$$L_{\\min} = 2\\tau \\cdot R$$\n- 例：$R = 10\\text{ Mbps}$，$2\\tau = 51.2\\mu s$，则 $L_{\\min} = 51.2\\times10^{-6}\\times10\\times10^6\\text{ bit} = 512\\text{ bit} = 64\\text{ B}$。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 0
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 0,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 1 题考查争用期与最小帧长"
+        }
+      ]
+    },
+    {
+      "section": "第一章：数据链路层与局域网",
+      "pointName": "以太网交换机自学习与泛洪",
+      "conclusion": "交换机通过**自学习**维护 MAC 地址表：收到帧时记录 `源 MAC → 入端口`；查表命中时**单播转发**，未命中时向除入端口外的所有端口**泛洪**。VLAN 用于把广播域划分为多个逻辑局域网，隔离广播流量。",
+      "examPaperHits": 1,
+      "pastExamHits": 0,
+      "totalQuestionHits": 1,
+      "examHeatScore": 1.5,
+      "examYears": ["2024"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 2,
+          "snippet": "### 以太网交换机的自学习与转发\n\n交换机维护一张 **MAC 地址表**，表项为 `MAC 地址 → 端口号`。\n\n1. **学习**：收到帧后，把源 MAC 与入端口写入地址表，并刷新老化时间。\n2. **转发**：查目的 MAC；命中则只从对应端口单播转发，未命中则向除入端口外的所有端口**泛洪**。\n3. **隔离**：VLAN 把物理局域网划分为多个广播域，不同 VLAN 之间需要三层设备转发。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 3
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 3,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "随堂小测考查交换机泛洪转发"
+        }
+      ]
+    },
+    {
+      "section": "第一章：数据链路层与局域网",
+      "pointName": "最小帧长与差错检测",
+      "conclusion": "最小帧长保证碰撞信号能在发送结束前返回发送方；差错检测常用 **CRC 循环冗余检验**，接收端用生成多项式计算余数，非零则丢弃该帧。以太网 FCS 字段使用 CRC-32，可检测多位随机错误，但无法纠正错误。",
+      "examPaperHits": 2,
+      "pastExamHits": 1,
+      "totalQuestionHits": 2,
+      "examHeatScore": 3.5,
+      "examYears": ["2024", "2023"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 3,
+          "snippet": "### 差错检测与 CRC\n\n数据链路层通过 **CRC 循环冗余检验** 检测传输差错：\n\n- 发送方用生成多项式 $G(x)$ 对数据做模 2 除法，把余数作为 **FCS 帧检验序列**附加到帧尾。\n- 接收方用同一 $G(x)$ 校验，余数为 0 认为无差错，否则丢弃该帧。\n- 以太网使用 CRC-32，可检测突发错误；CRC 只能检错，不能自动纠错。\n- 最小帧长保证碰撞信号在发送结束前返回，避免发送方误以为帧已成功发送。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 0
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 0,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 1 题同时覆盖最小帧长与差错检测"
+        }
+      ]
+    },
+    {
+      "section": "第二章：网络层与 IP 路由",
+      "pointName": "IP 子网划分与广播地址",
+      "conclusion": "把主机地址与子网掩码按位与即可得到网络地址。以 $192.168.10.130/26$ 为例，掩码为 $255.255.255.192$，块大小为 $2^{32-26}=64$，所在子网为 $192.168.10.128/26$，广播地址为 $192.168.10.191$。",
+      "examPaperHits": 2,
+      "pastExamHits": 2,
+      "totalQuestionHits": 4,
+      "examHeatScore": 4.5,
+      "examYears": ["2024", "2023", "2022"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 4,
+          "snippet": "### IP 子网划分与广播地址\n\n给定 IP 地址和子网掩码，**网络地址 = IP 地址 AND 子网掩码**。\n\n以 $192.168.10.130/26$ 为例：\n\n- 前缀 $/26$ 表示网络号占 26 位，主机号占 $32-26=6$ 位。\n- 子网块大小 $2^6 = 64$，网段依次为 `.0/26`、`.64/26`、`.128/26`、`.192/26`。\n- $192.168.10.130$ 位于 `.128/26`，网络地址为 $192.168.10.128$，广播地址为 $192.168.10.191$。\n- 该子网可用主机地址范围是 $192.168.10.129$ 至 $192.168.10.190$。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 1
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 1,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 2 题考查 /26 子网划分与广播地址"
+        }
+      ]
+    },
+    {
+      "section": "第二章：网络层与 IP 路由",
+      "pointName": "CIDR 与最长前缀匹配",
+      "conclusion": "CIDR 用斜线记法 $a.b.c.d/p$ 表示前 $p$ 位为网络前缀。路由器转发时执行**最长前缀匹配**：在匹配目的地址的路由条目中优先选择前缀长度 $p$ 最大的条目，默认路由 $0.0.0.0/0$ 作为最后兜底。数据报网络逐包独立选路，虚电路网络先建立连接再按虚电路号转发。",
+      "examPaperHits": 2,
+      "pastExamHits": 1,
+      "totalQuestionHits": 3,
+      "examHeatScore": 4.0,
+      "examYears": ["2024", "2022"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 5,
+          "snippet": "### CIDR 与最长前缀匹配\n\nCIDR 把网络前缀写成 $a.b.c.d/p$，例如 $192.168.10.128/26$，其中 $/26$ 表示前 26 位为网络号。\n\n- **路由聚合**：把多条具有相同前缀的路由合并为一条更短前缀的路由，减少路由表规模。\n- **最长前缀匹配**：路由器收到分组后，在所有与目的地址匹配的路由条目中，选择前缀长度 $p$ 最大的一条转发。\n- 默认路由 $0.0.0.0/0$ 前缀长度为 0，通常在无其他匹配时兜底。\n- 数据报网络每个分组独立选路；虚电路网络先建立连接，分组按虚电路号沿固定逻辑路径转发。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 1
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 1,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 2 题第二问考查最长前缀匹配"
+        }
+      ]
+    },
+    {
+      "section": "第三章：传输层可靠传输与拥塞控制",
+      "pointName": "传输层复用分用与 TCP/UDP 对比",
+      "conclusion": "传输层通过端口号完成**复用与分用**：发送方多个应用进程共用传输层发送数据，接收方根据目的端口号把报文交付给对应进程。TCP 面向连接、提供可靠字节流；UDP 无连接、首部开销小、不保证可靠交付。",
+      "examPaperHits": 1,
+      "pastExamHits": 0,
+      "totalQuestionHits": 2,
+      "examHeatScore": 2.0,
+      "examYears": ["2024", "2023"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 6,
+          "snippet": "### 传输层复用、分用与 TCP/UDP\n\n- **复用**：发送方多个应用进程共用同一个传输层协议发送数据。\n- **分用**：接收方根据 TCP/UDP 首部中的目的端口号，把数据交付给对应应用进程。\n- **TCP**：面向连接、可靠字节流，首部至少 20 字节，使用序号、确认、重传和 **TIME_WAIT（$2MSL$）** 保证连接可靠释放。\n- **UDP**：无连接、首部仅 8 字节，不保证可靠交付，适合实时音视频等低时延场景。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 4
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 4,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "随堂小测考查传输层复用与分用"
+        }
+      ]
+    },
+    {
+      "section": "第三章：传输层可靠传输与拥塞控制",
+      "pointName": "TCP 滑动窗口与流量控制",
+      "conclusion": "流量控制解决发送方与接收方速率匹配问题。接收方在 TCP 首部**窗口字段**中通告接收窗口 $rwnd$，发送方发送窗口满足：\n\n$$swnd = \\min(cwnd, rwnd)$$\n\n当 $rwnd = 0$ 时发送方暂停发送数据，并定期发送零窗口探测报文。",
+      "examPaperHits": 2,
+      "pastExamHits": 1,
+      "totalQuestionHits": 3,
+      "examHeatScore": 4.25,
+      "examYears": ["2024", "2023"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 7,
+          "snippet": "### TCP 滑动窗口与流量控制\n\n流量控制用于协调发送方与接收方的处理速率，防止接收方缓存溢出。\n\n- 接收方在 TCP 首部的 **窗口字段** 中通告接收窗口 $rwnd$。\n- 发送方发送窗口满足：$$swnd = \\min(cwnd, rwnd)$$\n- 接收方缓存紧张时减小 $rwnd$；当 $rwnd = 0$ 时发送方暂停发送，并启动零窗口探测定时器。\n- TCP 采用累积确认与滑动窗口，允许在窗口范围内连续发送多个报文段。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 2
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 2,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 3 题比较流量控制与拥塞控制"
+        }
+      ]
+    },
+    {
+      "section": "第三章：传输层可靠传输与拥塞控制",
+      "pointName": "TCP 拥塞控制与快重传快恢复",
+      "conclusion": "拥塞控制关注网络内部负载。**慢开始**阶段 $cwnd$ 从 1 个 MSS 开始按指数增长；达到慢开始门限 $ssthresh$ 后进入**拥塞避免**，每经过一个往返时延 $cwnd$ 线性增加 1 个 MSS。超时发生时令 $ssthresh = cwnd/2$ 并重新慢开始；收到 3 个重复确认时执行**快重传**与**快恢复**。",
+      "examPaperHits": 2,
+      "pastExamHits": 2,
+      "totalQuestionHits": 4,
+      "examHeatScore": 5.0,
+      "examYears": ["2024", "2023", "2022"],
+      "evidences": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 8,
+          "snippet": "### TCP 拥塞控制\n\n拥塞控制关注网络内部链路的负载，核心变量是拥塞窗口 $cwnd$ 与慢开始门限 $ssthresh$。\n\n1. **慢开始**：连接建立或超时后 $cwnd = 1\\text{ MSS}$，每收到确认 $cwnd$ 指数增长，直到 $cwnd \\ge ssthresh$。\n2. **拥塞避免**：$cwnd$ 每经过一个 RTT 线性增加 $1\\text{ MSS}$。\n3. **快重传**：收到 3 个重复确认时立即重传丢失报文段，不必等待超时。\n4. **快恢复**：令 $ssthresh = cwnd / 2$，新 $cwnd = ssthresh$ 后进入拥塞避免。"
+        },
+        {
+          "evType": "QUESTION",
+          "questionIndex": 2
+        }
+      ],
+      "pointQuestions": [
+        {
+          "questionIndex": 2,
+          "yearTag": "2024",
+          "isRepeatStem": false,
+          "matchReason": "2024 真题第 3 题考查慢开始、拥塞避免与快重传"
+        }
+      ]
+    }
+  ],
+  "quickRefs": [
+    {
+      "content": "CSMA/CD 最小帧长：$L_{\\min}=2\\tau R$；10 Mbps 以太网为 64 B。",
+      "evType": "TEXT",
+      "materialIndex": 0,
+      "page": 1
+    },
+    {
+      "content": "子网划分：主机数 $2^{32-p}-2$；网络地址 = IP AND 掩码，广播地址 = 主机位全 1。例 $192.168.10.130/26$ 的广播地址为 $192.168.10.191$。",
+      "evType": "TEXT",
+      "materialIndex": 0,
+      "page": 4
+    },
+    {
+      "content": "TCP 流量控制：接收方通告 $rwnd$；发送窗口 $swnd=\\min(cwnd,rwnd)$，$rwnd=0$ 时启动零窗口探测。",
+      "evType": "TEXT",
+      "materialIndex": 0,
+      "page": 7
+    },
+    {
+      "content": "TCP 拥塞控制：慢开始指数增长，达到 $ssthresh$ 后拥塞避免线性增长；3 个重复确认触发快重传，超时后 $ssthresh=cwnd/2$ 并重新慢开始。",
+      "evType": "TEXT",
+      "materialIndex": 0,
+      "page": 8
+    }
+  ],
+  "contrasts": [
+    {
+      "title": "流量控制 vs 拥塞控制",
+      "leftName": "流量控制",
+      "leftDesc": "防止发送方速度超过接收方处理能力，依赖接收窗口 rwnd 与滑动窗口，关注接收端缓存。",
+      "rightName": "拥塞控制",
+      "rightDesc": "防止过多数据注入网络导致链路和路由器过载，依赖 cwnd、ssthresh 与慢开始/拥塞避免/快重传，关注网络整体负载。",
+      "leftEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 7,
+          "snippet": "接收方在 TCP 首部窗口字段通告 $rwnd$，发送窗口 $swnd=\\min(cwnd,rwnd)$，用于匹配发送方与接收方速率。"
+        }
+      ],
+      "rightEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 8,
+          "snippet": "发送方维护拥塞窗口 $cwnd$ 与慢开始门限 $ssthresh$，通过慢开始、拥塞避免、快重传和快恢复响应网络拥塞。"
+        }
+      ]
+    },
+    {
+      "title": "TCP vs UDP",
+      "leftName": "TCP",
+      "leftDesc": "面向连接、可靠字节流，首部至少 20 字节，具备序号、确认、重传、流量控制与拥塞控制。",
+      "rightName": "UDP",
+      "rightDesc": "无连接、尽最大努力交付，首部固定 8 字节，开销小、时延低，不保证可靠与按序。",
+      "leftEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 6,
+          "snippet": "TCP 面向连接、提供可靠字节流，首部至少 20 字节，使用序号、确认、重传、流量控制与拥塞控制。"
+        }
+      ],
+      "rightEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 6,
+          "snippet": "UDP 无连接、首部仅 8 字节，尽最大努力交付，不保证可靠与按序到达。"
+        }
+      ]
+    },
+    {
+      "title": "虚电路 vs 数据报",
+      "leftName": "虚电路",
+      "leftDesc": "先建立连接再通信，分组按序沿固定逻辑路径转发，首部含虚电路号，节点需要维护连接状态。",
+      "rightName": "数据报",
+      "rightDesc": "每个分组独立选路，首部携带完整源/目的地址，路由器按最长前缀匹配逐跳转发，节点无连接状态。",
+      "leftEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 5,
+          "snippet": "虚电路网络先建立连接，分组按虚电路号沿固定逻辑路径转发，中间节点需要维护虚电路表项。"
+        }
+      ],
+      "rightEvidence": [
+        {
+          "evType": "TEXT",
+          "materialIndex": 0,
+          "page": 5,
+          "snippet": "数据报网络每个分组独立选路，首部携带完整目的地址，路由器按最长前缀匹配逐跳转发。"
+        }
+      ]
+    }
+  ],
+  "emphases": [
+    {
+      "category": "MUST_TEST",
+      "pointIndex": 7,
+      "materialIndex": 0,
+      "startMs": 420000,
+      "endMs": 510000,
+      "summary": "TCP 拥塞控制必考：慢开始、拥塞避免、快重传与快恢复的 cwnd/ssthresh 变化必须会画图并计算。"
+    },
+    {
+      "category": "TRAP",
+      "pointIndex": 4,
+      "materialIndex": 0,
+      "startMs": 300000,
+      "endMs": 360000,
+      "summary": "易错点：/26 子网掩码是 255.255.255.192，计算广播地址时不要把网络地址当主机地址；最长前缀匹配不是最短前缀。"
+    },
+    {
+      "category": "SCOPE",
+      "pointIndex": 5,
+      "materialIndex": 0,
+      "startMs": 480000,
+      "endMs": 540000,
+      "summary": "考试范围：传输层重点掌握 TCP 与 UDP 对比、复用分用及 TIME_WAIT；教材中的 ATM 细节不考。"
+    },
+    {
+      "category": "HOMEWORK",
+      "pointIndex": 1,
+      "materialIndex": 0,
+      "startMs": 120000,
+      "endMs": 180000,
+      "summary": "课后作业：完成交换机自学习与泛洪过程简答，并结合 VLAN 说明广播域隔离。"
+    }
+  ],
+  "mockPaper": {
+    "description": "示例卷：计算机网络核心考点自测卷",
+    "questions": [
+      {
+        "questionNo": 1,
+        "questionType": "单选",
+        "pointIndex": 0,
+        "stem": "在 100 Mbps 以太网中，若争用期 $2\\tau = 5.12\\mu s$，按 CSMA/CD 协议计算的最小帧长是多少字节？",
+        "options": ["A. 32 字节", "B. 64 字节", "C. 128 字节", "D. 1518 字节"],
+        "answer": "B",
+        "steps": "1. 计算争用期内可发送的比特数：$5.12\\times10^{-6}\\times100\\times10^6=512$ bit。\n2. 换算成字节：$512/8=64$ 字节，因此最小帧长为 64 字节。",
+        "variants": [
+          {
+            "questionType": "单选",
+            "stem": "在 10 Mbps 以太网中，争用期为 $51.2\\mu s$，按 CSMA/CD 协议计算的最小帧长是多少字节？",
+            "options": ["A. 32 字节", "B. 64 字节", "C. 128 字节", "D. 512 字节"],
+            "answer": "B",
+            "steps": "$L_{\\min}=2\\tau \\cdot R=51.2\\times10^{-6}\\times10\\times10^6=512$ bit，即 64 字节。"
+          },
+          {
+            "questionType": "单选",
+            "stem": "某以太网速率为 100 Mbps，为保证碰撞检测，争用期 5.12 μs 对应的最小帧长是多少比特？",
+            "options": ["A. 256 bit", "B. 512 bit", "C. 1024 bit", "D. 64 bit"],
+            "answer": "B",
+            "steps": "$L_{\\min}=5.12\\times10^{-6}\\times100\\times10^6=512$ bit，对应 64 字节。"
+          }
+        ]
+      },
+      {
+        "questionNo": 2,
+        "questionType": "单选",
+        "pointIndex": 3,
+        "stem": "主机 IP 地址 192.168.10.130/26 所在子网的广播地址是哪一个？",
+        "options": ["A. 192.168.10.127", "B. 192.168.10.159", "C. 192.168.10.191", "D. 192.168.10.255"],
+        "answer": "C",
+        "steps": "1. /26 掩码为 255.255.255.192，块大小为 64。\n2. 130 落在 128~191 区间，网络地址为 192.168.10.128，广播地址为 192.168.10.191。",
+        "variants": [
+          {
+            "questionType": "单选",
+            "stem": "主机 10.1.20.200/27 所在子网的网络地址是哪一个？",
+            "options": ["A. 10.1.20.192", "B. 10.1.20.128", "C. 10.1.20.224", "D. 10.1.20.255"],
+            "answer": "A",
+            "steps": "/27 块大小为 32，200 落在 192~223 区间，网络地址为 10.1.20.192。"
+          },
+          {
+            "questionType": "单选",
+            "stem": "主机 172.16.8.75/28 所在子网的广播地址是哪一个？",
+            "options": ["A. 172.16.8.63", "B. 172.16.8.79", "C. 172.16.8.95", "D. 172.16.8.47"],
+            "answer": "B",
+            "steps": "/28 块大小为 16，75 落在 64~79 区间，广播地址为 172.16.8.79。"
+          }
+        ]
+      },
+      {
+        "questionNo": 3,
+        "questionType": "单选",
+        "pointIndex": 7,
+        "stem": "TCP 发送方收到 3 个重复确认时，通常执行的操作是？",
+        "options": ["A. 等待超时后从 1 开始慢开始", "B. 立即快重传并进入快恢复，将 ssthresh 减半", "C. 直接把 cwnd 增加 1 个 MSS", "D. 关闭连接并发送 RST 报文"],
+        "answer": "B",
+        "steps": "3 个重复确认说明个别报文段丢失但网络未完全拥塞，执行快重传，令 ssthresh = cwnd/2 并进入快恢复。",
+        "variants": [
+          {
+            "questionType": "单选",
+            "stem": "TCP 拥塞控制中，慢开始阶段 cwnd 的变化规律是？",
+            "options": ["A. 线性增长", "B. 指数增长", "C. 保持不变", "D. 先减半再线性增长"],
+            "answer": "B",
+            "steps": "慢开始阶段每收到一个新确认就增加 cwnd，cwnd 呈指数增长，直到达到 ssthresh。"
+          },
+          {
+            "questionType": "单选",
+            "stem": "TCP 发生超时重传时，慢开始门限 ssthresh 通常如何设置？",
+            "options": ["A. ssthresh = cwnd / 2", "B. ssthresh = cwnd + 1", "C. ssthresh = 2 × cwnd", "D. ssthresh = 0"],
+            "answer": "A",
+            "steps": "超时说明网络可能发生拥塞，令 ssthresh = cwnd/2，并把 cwnd 重置为 1 个 MSS 重新慢开始。"
+          }
+        ]
+      },
+      {
+        "questionNo": 4,
+        "questionType": "简答",
+        "pointIndex": 6,
+        "stem": "请比较 TCP 流量控制与拥塞控制的区别，并说明二者分别依赖哪些机制。",
+        "options": null,
+        "answer": "流量控制解决发送方与接收方的速率匹配问题，防止接收方缓存溢出，主要依赖接收方通告的接收窗口 rwnd 与滑动窗口机制；拥塞控制解决网络内部负载过高的问题，防止路由器缓存溢出和丢包，主要依赖拥塞窗口 cwnd、慢开始门限 ssthresh 以及慢开始、拥塞避免、快重传和快恢复机制。发送窗口取二者最小值，即 swnd = min(cwnd, rwnd)。",
+        "steps": "1. 指出流量控制的目的是匹配接收方处理能力，依据 rwnd。\n2. 指出拥塞控制的目的是避免网络过载，依据 cwnd 与 ssthresh。\n3. 写出慢开始、拥塞避免、快重传/快恢复的关键动作与发送窗口公式。",
+        "gradeKeywords": [
+          ["流量控制", "接收方", "rwnd", "接收窗口"],
+          ["拥塞控制", "网络", "cwnd", "拥塞窗口"],
+          ["滑动窗口", "窗口机制", "swnd", "发送窗口"],
+          ["慢开始", "ssthresh", "拥塞避免", "快重传", "快恢复"]
+        ],
+        "variants": [
+          {
+            "questionType": "简答",
+            "stem": "请用自己的话说明为什么 TCP 发送窗口取 min(cwnd, rwnd)，并分别解释 cwnd 与 rwnd 的作用。",
+            "options": null,
+            "answer": "发送窗口必须同时受接收方缓存和网络负载约束。rwnd 是接收方通告的接收窗口，用于流量控制，防止发送方淹没接收方；cwnd 是发送方根据网络拥塞程度维护的拥塞窗口，用于拥塞控制，防止过多数据注入网络。因此 swnd = min(cwnd, rwnd)。",
+            "steps": "1. 分别说明 rwnd 与 cwnd 的含义和目的。\n2. 写出 swnd = min(cwnd, rwnd)。\n3. 说明取最小值同时满足接收端与网络两方面的限制。"
+          },
+          {
+            "questionType": "简答",
+            "stem": "某 TCP 连接在慢开始阶段收到 3 个重复确认后进入快恢复。请说明此时 ssthresh 与 cwnd 应如何调整，以及为什么不是等待超时。",
+            "options": null,
+            "answer": "收到 3 个重复确认说明个别报文段丢失但网络尚未严重拥塞，应执行快重传并进入快恢复：令 ssthresh = cwnd/2，新 cwnd 取 ssthresh 后进入拥塞避免，而不是等待超时把 cwnd 重置为 1 重新慢开始。",
+            "steps": "1. 说明 3 个重复确认的语义。\n2. 写出 ssthresh = cwnd/2、cwnd = ssthresh 的调整。\n3. 对比超时重传会重新慢开始，说明快恢复能更快恢复发送速率。"
+          }
+        ]
+      }
+    ]
+  },
+  "assistantSession": {
+    "title": "示例答疑：TIME_WAIT 与拥塞控制",
+    "messages": [
+      {
+        "role": "user",
+        "content": "为什么 TCP 主动关闭连接的一方最后会进入 TIME_WAIT 状态？"
+      },
+      {
+        "role": "assistant",
+        "content": "主动关闭方发送最后一个 ACK 后进入 **TIME_WAIT**，等待 $2MSL$：一是确保对方能收到确认并在丢失时重传，二是让本连接旧报文在网络中消亡，避免影响同四元组的新连接。TCP 用序号、确认、重传和 TIME_WAIT 共同保证连接可靠释放。",
+        "citations": [
+          {"pointIndex": 5, "evidenceIndex": 0}
+        ]
+      },
+      {
+        "role": "user",
+        "content": "拥塞窗口 cwnd 和接收窗口 rwnd 有什么关系？"
+      },
+      {
+        "role": "assistant",
+        "content": "发送窗口同时受两者约束：$swnd = \\min(cwnd, rwnd)$。$rwnd$ 由接收方缓存决定，用于流量控制；$cwnd$ 由发送方根据网络拥塞程度调整，用于拥塞控制。慢开始时 $cwnd$ 指数增长，达到 $ssthresh$ 后线性增长。",
+        "citations": [
+          {"pointIndex": 6, "evidenceIndex": 0},
+          {"pointIndex": 7, "evidenceIndex": 0}
+        ]
+      }
+    ]
+  }
+}

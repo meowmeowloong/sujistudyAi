@@ -1,0 +1,24 @@
+[Unit]
+Description=SujiStudyAI Trial Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/opt/trial-gateway
+EnvironmentFile=/etc/sujistudy/trial-gateway.env
+# 按服务器实际 node 路径调整。
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/trial-gateway
+
+[Install]
+WantedBy=multi-user.target

@@ -197,10 +197,10 @@ class ArchiveImportServiceTest {
         assertThat(result.handled()).isTrue();
         assertThat(result.split()).isFalse();
         assertThat(result.materialIds()).containsExactly(MATERIAL_ID);
-        assertThat(material.getObjectKey()).isEqualTo(ARCHIVE_KEY + "/content.md");
+        assertThat(material.getObjectKey()).isEqualTo("materials/3/content.md");
         verifyNoInteractions(materialService);
         verify(materialMapper, never()).delete(any());
-        verify(storageProvider, never()).deleteObject(anyString());
+        verify(storageProvider).deleteObject(ARCHIVE_KEY);
         verify(storageProvider, never()).deleteByPrefix(anyString());
     }
 

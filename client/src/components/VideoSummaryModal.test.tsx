@@ -1,14 +1,15 @@
 import { StrictMode, useState } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getVideoSummary, regenerateVideoSummary } from '../api';
-import type { Material, VideoSummary } from '../api';
+import { getVideoEmphasis, getVideoSummary, regenerateVideoEmphasis, regenerateVideoSummary } from '../api';
+import type { Material, VideoEmphasis, VideoSummary } from '../api';
 import { clearLocalVideos, getLocalVideoUrl, registerLocalVideo } from '../lib/localVideoCache';
 import VideoSummaryModal from './VideoSummaryModal';
 
 vi.mock('../api', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api')>(),
   getVideoSummary: vi.fn(), regenerateVideoSummary: vi.fn(),
+  getVideoEmphasis: vi.fn(), regenerateVideoEmphasis: vi.fn(),
 }));
 
 const video: Material = { id: 5, title: '课堂录像', materialType: 'VIDEO' };
@@ -18,6 +19,20 @@ const ready: VideoSummary = {
     { text: '视频片段一', startMs: 0, endMs: 2000 },
     { text: '视频片段二', startMs: 2000, endMs: 3000 },
     { text: '视频片段三', startMs: 4125, endMs: 5000 },
+  ],
+};
+
+const readyEmphasis: VideoEmphasis = {
+  status: 'READY', error: null,
+  items: [
+    {
+      id: 1, seq: 1, category: 'MUST_TEST', summary: '这个知识点必考', quoteText: '必考',
+      matchedKeywords: '必考', startMs: 4125, endMs: 6000, segmentIds: '1',
+    },
+    {
+      id: 2, seq: 2, category: 'HOMEWORK', summary: '课后作业提交第三章', quoteText: '作业',
+      matchedKeywords: '作业', startMs: 2000, endMs: 3000, segmentIds: '2',
+    },
   ],
 };
 
@@ -173,6 +188,66 @@ describe('视频总结弹窗', () => {
     expect(screen.getByText('视频片段一')).toBeVisible();
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(getVideoSummary).toHaveBeenCalledTimes(3);
+  });
+
+  it('切换到课堂叮嘱后按分类筛选条目，点击时间戳跳转播放', async () => {
+    vi.mocked(getVideoEmphasis).mockResolvedValue(readyEmphasis);
+    const { dialog } = openSummary();
+    const summaryTab = within(dialog).getByRole('button', { name: '全片总结' });
+    expect(summaryTab).toHaveAttribute('aria-pressed', 'true');
+
+    const emphasisTab = within(dialog).getByRole('button', { name: '课堂叮嘱' });
+    fireEvent.click(emphasisTab);
+    expect(emphasisTab).toHaveAttribute('aria-pressed', 'true');
+    expect(summaryTab).toHaveAttribute('aria-pressed', 'false');
+    expect(getVideoEmphasis).toHaveBeenCalledWith(5, expect.any(AbortSignal));
+
+    await within(dialog).findByRole('button', { name: /这个知识点必考/ });
+    expect(within(dialog).getByRole('button', { name: /课后作业提交第三章/ })).toBeVisible();
+    expect(within(dialog).getAllByText('必考')).toHaveLength(2);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '作业' }));
+    expect(within(dialog).getByRole('button', { name: '作业' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).queryByRole('button', { name: /这个知识点必考/ })).toBeNull();
+    expect(within(dialog).getByRole('button', { name: /课后作业提交第三章/ })).toBeVisible();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '全部' }));
+    const player = within(dialog).getByLabelText(video.title) as HTMLVideoElement;
+    const play = vi.spyOn(player, 'play').mockResolvedValue(undefined);
+    fireEvent.click(within(dialog).getByRole('button', { name: /这个知识点必考/ }));
+    expect(player.currentTime).toBe(4.125);
+    expect(play).toHaveBeenCalledOnce();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /课后作业提交第三章/ }));
+    expect(player.currentTime).toBe(2);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(within(dialog).getByRole('button', { name: /这个知识点必考/ })).toBeVisible();
+  });
+
+  it('课堂叮嘱缺失时生成，失败时展示错误并允许重新生成', async () => {
+    vi.mocked(getVideoEmphasis).mockResolvedValueOnce({ status: 'MISSING', error: null, items: [] });
+    vi.mocked(regenerateVideoEmphasis).mockResolvedValueOnce({
+      status: 'READY', error: null,
+      items: [{
+        id: 2, seq: 2, category: 'HOMEWORK', summary: '课后作业提交第三章', quoteText: '作业',
+        matchedKeywords: '作业', startMs: 2000, endMs: 3000, segmentIds: '2',
+      }],
+    });
+    const { dialog } = openSummary();
+    fireEvent.click(within(dialog).getByRole('button', { name: '课堂叮嘱' }));
+    const generate = await within(dialog).findByRole('button', { name: '生成课堂叮嘱' });
+    fireEvent.click(generate);
+    expect(regenerateVideoEmphasis).toHaveBeenCalledWith(5, expect.any(AbortSignal));
+    expect(await within(dialog).findByRole('button', { name: /课后作业提交第三章/ })).toBeVisible();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭视频总结' }));
+
+    vi.mocked(getVideoEmphasis).mockResolvedValueOnce({ status: 'FAILED', error: '识别失败', items: [] });
+    fireEvent.click(screen.getByRole('button', { name: '打开视频总结' }));
+    const nextDialog = screen.getByRole('dialog', { name: '视频总结' });
+    fireEvent.click(within(nextDialog).getByRole('button', { name: '课堂叮嘱' }));
+    expect(await within(nextDialog).findByText('识别失败')).toBeVisible();
+    expect(within(nextDialog).getByRole('button', { name: '重新生成课堂叮嘱' })).toBeVisible();
   });
 
   it('总结弹窗无本地缓存时服务端播放出错立即提示失败，有本地缓存时先平滑回退服务端流', async () => {

@@ -40,7 +40,7 @@ public class AlignerAgent implements HarnessAgent {
         if (outline == null) {
             throw new IllegalStateException("缺少大纲");
         }
-        evidence = evidence == null ? List.of() : evidence.subList(0, Math.min(120, evidence.size()));
+        evidence = evidence == null ? List.of() : evidence;
 
         Set<Integer> questionIndexes = questionIndexes(evidence);
 
@@ -150,10 +150,42 @@ public class AlignerAgent implements HarnessAgent {
         ranked.sort(Comparator.comparingDouble(Candidate::rankScore).reversed()
                 .thenComparingInt(Candidate::index));
         List<Candidate> candidates = new ArrayList<>(ranked.subList(0, Math.min(5, ranked.size())));
-        if (questionIndexes.size() <= 40
+        Set<Integer> includedIndexes = new HashSet<>();
+        Set<String> includedMaterials = new HashSet<>();
+        for (Candidate candidate : candidates) {
+            includedIndexes.add(candidate.index());
+            String matId = Objects.toString(evidence.get(candidate.index()).get("materialId"), "");
+            if (!matId.isBlank()) {
+                includedMaterials.add(matId);
+            }
+        }
+        if (includedMaterials.size() <= 1 && candidates.size() >= 5) {
+            int addedCrossMaterial = 0;
+            for (Candidate candidate : ranked) {
+                if (candidate.score() <= 0 || includedIndexes.contains(candidate.index())) {
+                    continue;
+                }
+                String matId = Objects.toString(evidence.get(candidate.index()).get("materialId"), "");
+                if (!matId.isBlank() && includedMaterials.add(matId)) {
+                    candidates.add(candidate);
+                    includedIndexes.add(candidate.index());
+                    addedCrossMaterial++;
+                    if (addedCrossMaterial == 2) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (!questionIndexes.isEmpty()
                 && candidates.stream().noneMatch(candidate -> questionIndexes.contains(candidate.index()))) {
-            ranked.stream().filter(candidate -> questionIndexes.contains(candidate.index()))
-                    .limit(2).forEachOrdered(candidates::add);
+            ranked.stream()
+                    .filter(candidate -> questionIndexes.contains(candidate.index())
+                            && !includedIndexes.contains(candidate.index()))
+                    .limit(2)
+                    .forEachOrdered(candidate -> {
+                        candidates.add(candidate);
+                        includedIndexes.add(candidate.index());
+                    });
         }
         return candidates;
     }

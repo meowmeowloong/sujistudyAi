@@ -9,6 +9,13 @@ describe('normalizeMath', () => {
     expect(normalizeMath('$$\nx+1\n$$')).toBe('$$\nx+1\n$$');
   });
 
+  it('preserves leading indentation for display math inside list items', () => {
+    const input = '- 最小帧长满足：\n  \\[\n  L_{\\min}=2\\tau \\cdot R\n  \\]\n- 例：\\(R=10\\text{ Mbps}\\)。';
+    expect(normalizeMath(input)).toBe(
+      '- 最小帧长满足：\n  $$\n  L_{\\min}=2\\tau \\cdot R\n  $$\n- 例：$R=10\\text{ Mbps}$。',
+    );
+  });
+
   it('leaves code, escaped delimiters, and unmatched delimiters alone', () => {
     const code = '示例 `` \\(x\\) ``。\n```txt\n\\[x\\] $$ y $$\n```';
     const escaped = String.raw`\\(转义文本\\) 与 \(未闭合`;

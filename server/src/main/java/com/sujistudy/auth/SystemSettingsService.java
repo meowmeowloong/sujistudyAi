@@ -1,6 +1,7 @@
 package com.sujistudy.auth;
 
 import com.sujistudy.entity.SystemSettings;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.SystemSettingsMapper;
 import com.sujistudy.mapper.UserMapper;
 import org.springframework.boot.ApplicationArguments;
@@ -8,6 +9,7 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -19,6 +21,7 @@ public class SystemSettingsService implements ApplicationRunner {
     private final SystemSettingsMapper settingsMapper;
     private final UserMapper userMapper;
     private final AuthConfigService authConfig;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public SystemSettingsService(SystemSettingsMapper settingsMapper,
                                  UserMapper userMapper,
@@ -26,6 +29,13 @@ public class SystemSettingsService implements ApplicationRunner {
         this.settingsMapper = settingsMapper;
         this.userMapper = userMapper;
         this.authConfig = authConfig;
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
     }
 
     @Override
@@ -65,7 +75,13 @@ public class SystemSettingsService implements ApplicationRunner {
     public AuthConfigService.Config updateSettings(String deployMode, String registrationMode,
                                                    List<String> allowedEmailDomains, Integer defaultDailyQuota,
                                                    Boolean emailVerifyEnabled) {
-        SystemSettings locked = settingsMapper.lockRow();
+        SystemSettings locked;
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            locked = settingsMapper.lockRow();
+        } else {
+            localRowLockManager.lockRow("system_settings", 1);
+            locked = settingsMapper.find();
+        }
         AuthConfigService.Config current = locked == null ? authConfig.config() : authConfig.configFrom(locked);
         String nextDeployMode = (deployMode == null || deployMode.isBlank())
                 ? current.deployMode()

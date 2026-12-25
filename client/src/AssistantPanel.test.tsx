@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AssistantPanel from './AssistantPanel';
-import { getKnowledge } from './api';
-import type { AssistantToolEvent } from './api';
+import { ApiError, branchConversation, getConversation, getKnowledge, listConversations } from './api';
+import type { AssistantSessionDetail, AssistantSessionSummary, AssistantToolEvent } from './api';
 import { copyText } from './lib/clipboard';
+import { useAssistant } from './lib/useAssistant';
 import type { AssistantState } from './lib/useAssistant';
 
 const toast = vi.hoisted(() => vi.fn());
 
 vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(),
+  branchConversation: vi.fn(),
+  getConversation: vi.fn(),
   getKnowledge: vi.fn(),
+  listConversations: vi.fn(),
 }));
 vi.mock('./components/Toast', () => ({ useToast: () => toast }));
 vi.mock('./lib/clipboard', () => ({ copyText: vi.fn() }));
@@ -38,6 +43,7 @@ function makeState(overrides: Partial<AssistantState> = {}): AssistantState {
     error: '',
     loadingSessions: false,
     creating: false,
+    branching: false,
     deleting: null,
     activate: vi.fn(),
     select: vi.fn(),
@@ -45,6 +51,7 @@ function makeState(overrides: Partial<AssistantState> = {}): AssistantState {
     remove: vi.fn(),
     send: vi.fn(),
     stop: vi.fn(),
+    branchFromMessage: vi.fn(),
     setDraft: vi.fn(),
     ...overrides,
   } as unknown as AssistantState;
@@ -52,6 +59,10 @@ function makeState(overrides: Partial<AssistantState> = {}): AssistantState {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(listConversations).mockReset();
+  vi.mocked(listConversations).mockResolvedValue([]);
+  vi.mocked(getConversation).mockReset();
+  vi.mocked(branchConversation).mockReset();
   vi.mocked(getKnowledge).mockResolvedValue({ windowDays: 7, totalAnswers: 0, correctAnswers: 0, accuracy: 0, weakPoints: [] });
   vi.mocked(copyText).mockResolvedValue(undefined);
 });
@@ -211,5 +222,185 @@ describe('AI 助手', () => {
     expect(screen.getByText('半截回答')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '停止生成' }));
     expect(assistant.stop).toHaveBeenCalled();
+  });
+});
+
+describe('AI 助手分支对话', () => {
+  const parentSummary: AssistantSessionSummary = {
+    sessionId: 'parent', title: '父对话', runId: 'run-1', runTitle: '计算机网络',
+    messageCount: 4, createdAt, updatedAt: createdAt,
+  };
+  const parentDetail: AssistantSessionDetail = {
+    sessionId: 'parent',
+    title: '父对话',
+    runId: 'run-1',
+    runTitle: '计算机网络',
+    createdAt,
+    updatedAt: createdAt,
+    messages: [
+      { id: 11, role: 'user', content: '父问题一', citations: [], createdAt },
+      { id: 12, role: 'assistant', content: '父回答一', citations: [], createdAt },
+      { id: 13, role: 'user', content: '父问题二', citations: [], createdAt },
+      { id: 14, role: 'assistant', content: '父回答二', citations: [], createdAt },
+    ],
+  };
+  const childDetail: AssistantSessionDetail = {
+    sessionId: 'child',
+    title: '父对话',
+    runId: 'run-1',
+    runTitle: '计算机网络',
+    parentSessionId: 'parent',
+    branchUpToMsgId: 12,
+    createdAt,
+    updatedAt: createdAt,
+    messages: [
+      { id: 11, role: 'user', content: '父问题一', citations: [], createdAt },
+      { id: 12, role: 'assistant', content: '父回答一', citations: [], createdAt },
+    ],
+  };
+
+  function BranchHarness({ onSessionChanged }: { onSessionChanged: (sessionId: string | null) => void }) {
+    const assistant = useAssistant(onSessionChanged);
+    const { select, activate } = assistant;
+    useEffect(() => {
+      select('parent');
+      activate();
+    }, [activate, select]);
+    return <AssistantPanel
+      assistant={assistant}
+      headingId="assistant-heading"
+      contextTitle="计算机网络"
+      headerActions={<button type="button">关闭</button>}
+      onSelect={assistant.select}
+      onNavigate={vi.fn()}
+    />;
+  }
+
+  it('只为带消息编号的回答展示分支按钮，缺少编号的旧消息正常显示', () => {
+    const assistant = makeState({
+      active: {
+        sessionId: 'recent',
+        runId: 'run-1',
+        runTitle: '计算机网络',
+        exchanges: [
+          {
+            question: '带编号的问题',
+            reply: { sessionId: 'recent', messageId: 77, answer: '带编号的回答', citations: [] },
+          },
+          {
+            question: '旧消息问题',
+            reply: { sessionId: 'recent', answer: '旧消息回答', citations: [] },
+          },
+          {
+            question: '空编号问题',
+            reply: { sessionId: 'recent', messageId: null, answer: '空编号回答', citations: [] },
+          },
+        ],
+        failed: false,
+      },
+    });
+    render(
+      <AssistantPanel
+        assistant={assistant}
+        headingId="assistant-heading"
+        contextTitle="计算机网络"
+        headerActions={<button type="button">关闭</button>}
+        onSelect={assistant.select}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('旧消息回答')).toBeVisible();
+    expect(screen.getByText('空编号回答')).toBeVisible();
+    const branchButton = screen.getByRole('button', { name: '从这里分支对话' });
+    expect(branchButton).toBeVisible();
+    fireEvent.click(branchButton);
+    expect(assistant.branchFromMessage).toHaveBeenCalledWith(77);
+  });
+
+  it('流式回答或分支进行中禁用分支按钮', () => {
+    const assistant = makeState({
+      live: { question: '正在问', answer: '正在答', tools: [] },
+      branching: true,
+      active: {
+        sessionId: 'recent',
+        runId: 'run-1',
+        runTitle: '计算机网络',
+        exchanges: [{
+          question: '带编号的问题',
+          reply: { sessionId: 'recent', messageId: 77, answer: '带编号的回答', citations: [] },
+        }],
+        failed: false,
+      },
+    });
+    render(
+      <AssistantPanel
+        assistant={assistant}
+        headingId="assistant-heading"
+        contextTitle="计算机网络"
+        headerActions={<button type="button">关闭</button>}
+        onSelect={assistant.select}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: '从这里分支对话' })).toBeDisabled();
+  });
+
+  it('点击分支按钮后只展示分支消息，并可在会话中切换回父对话', async () => {
+    vi.mocked(listConversations).mockResolvedValue([parentSummary]);
+    vi.mocked(getConversation).mockImplementation(async (sessionId) => sessionId === 'child' ? childDetail : parentDetail);
+    vi.mocked(branchConversation).mockResolvedValue(childDetail);
+    const onSessionChanged = vi.fn();
+
+    render(<BranchHarness onSessionChanged={onSessionChanged} />);
+
+    expect(await screen.findByText('父回答一')).toBeVisible();
+    expect(screen.getByText('父回答二')).toBeVisible();
+    const branchButtons = screen.getAllByRole('button', { name: '从这里分支对话' });
+    expect(branchButtons).toHaveLength(2);
+
+    fireEvent.click(branchButtons[0]);
+
+    await waitFor(() => {
+      expect(branchConversation).toHaveBeenCalledWith('parent', 12, 'run-1');
+    });
+    expect(await screen.findByText('分支子对话')).toHaveClass('assistant-branch-badge');
+    expect(screen.getByText('父问题一')).toBeVisible();
+    expect(screen.getByText('父回答一')).toBeVisible();
+    expect(screen.queryByText('父问题二')).not.toBeInTheDocument();
+    expect(screen.queryByText('父回答二')).not.toBeInTheDocument();
+    expect(onSessionChanged).toHaveBeenCalledWith('child');
+    expect(toast).toHaveBeenCalledWith('已从该消息创建分支对话。', 'success');
+
+    fireEvent.click(screen.getByRole('button', { name: '历史会话' }));
+    expect(screen.getByRole('option', { name: /分支子对话.*父对话（2 条消息）/ })).toBeVisible();
+    const parentOption = screen.getByRole('option', { name: '父对话（4 条消息）' });
+    fireEvent.click(parentOption);
+
+    expect(await screen.findByText('父问题二')).toBeVisible();
+    expect(screen.getByText('父回答二')).toBeVisible();
+    expect(screen.queryByText('分支子对话')).not.toBeInTheDocument();
+  });
+
+  it('分支接口失败时提示错误并保留当前对话', async () => {
+    vi.mocked(listConversations).mockResolvedValue([parentSummary]);
+    vi.mocked(getConversation).mockResolvedValue(parentDetail);
+    vi.mocked(branchConversation).mockRejectedValue(new ApiError('无法创建分支对话。', 500));
+    const onSessionChanged = vi.fn();
+
+    render(<BranchHarness onSessionChanged={onSessionChanged} />);
+
+    await screen.findByText('父回答一');
+    const branchButton = screen.getAllByRole('button', { name: '从这里分支对话' })[0];
+    fireEvent.click(branchButton);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法创建分支对话。');
+    expect(toast).toHaveBeenCalledWith('无法创建分支对话。', 'error');
+    expect(screen.getByText('父问题二')).toBeVisible();
+    expect(screen.getByText('父回答二')).toBeVisible();
+    expect(screen.queryByText('分支子对话')).not.toBeInTheDocument();
+    expect(onSessionChanged).not.toHaveBeenCalled();
+    expect(branchButton).not.toBeDisabled();
   });
 });

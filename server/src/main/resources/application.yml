@@ -4,7 +4,7 @@ spring:
       - optional:file:./server/.env[.properties]
       - optional:file:./.env[.properties]
   profiles:
-    active: local
+    default: local
   data:
     redis:
       host: ${SUJISTUDY_REDIS_HOST:localhost}

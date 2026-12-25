@@ -31,7 +31,16 @@ async function readBlob(blob: Blob): Promise<Uint8Array> {
 }
 
 function fallbackDigestHex(bytes: Uint8Array) {
-  const seeds = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
+  const seeds = [
+    0x811c9dc5,
+    0x9e3779b9,
+    0x85ebca6b,
+    0xc2b2ae35,
+    0x27d4eb2f,
+    0x165667b1,
+    0xd3a2646c,
+    0xfd7046c5,
+  ];
   const words = seeds.map((seed, wordIndex) => {
     let hash = (seed ^ bytes.length ^ wordIndex) >>> 0;
     for (let index = 0; index < bytes.length; index += 1) {
@@ -84,6 +93,14 @@ export async function computeFileFingerprint(file: Blob): Promise<string> {
   merged.set(middle, SIZE_PREFIX_BYTES + head.length);
   merged.set(tail, SIZE_PREFIX_BYTES + head.length + middle.length);
   return digestHex(merged);
+}
+
+/** ZIP 最大 100 MB，读取整包计算全量摘要，用于上传前精确去重。 */
+export async function computeZipFingerprint(file: Blob): Promise<string> {
+  if (file.size > 100 * 1024 * 1024) {
+    throw new TypeError('压缩包不能超过 100 MB');
+  }
+  return digestHex(await readBlob(file));
 }
 
 export const fileFingerprintConfig = {

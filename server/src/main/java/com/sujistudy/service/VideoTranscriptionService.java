@@ -6,16 +6,21 @@ import com.sujistudy.asr.AsrSegment;
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.Material;
 import com.sujistudy.entity.VideoSegment;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
 import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -24,6 +29,8 @@ public class VideoTranscriptionService {
     private final VideoSegmentMapper segmentMapper;
     private final AsrProvider asrProvider;
     private final StorageProvider storageProvider;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
+    private TransactionTemplate transactionTemplate;
 
     public VideoTranscriptionService(MaterialMapper materialMapper, VideoSegmentMapper segmentMapper,
                                      AsrProvider asrProvider, StorageProvider storageProvider) {
@@ -33,7 +40,18 @@ public class VideoTranscriptionService {
         this.storageProvider = storageProvider;
     }
 
-    @Transactional
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
     public TranscriptionResult transcribe(Long materialId) {
         long started = System.nanoTime();
         Material material = requireMaterial(materialId);
@@ -54,7 +72,8 @@ public class VideoTranscriptionService {
             try (InputStream audio = storageProvider.getObject(material.getObjectKey())) {
                 segments = asrProvider.transcribe(audio);
             }
-            Integer durationSec = replaceSegments(material, segments);
+            // 语音转写是长耗时外部调用，不能在调用期间占用数据库连接。
+            Integer durationSec = persistSegments(material, segments);
             return new TranscriptionResult(materialId, segments.size(), durationSec,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         } catch (IOException e) {
@@ -62,6 +81,25 @@ public class VideoTranscriptionService {
         } finally {
             UserContext.set(previousUserId, previousOwnKeyRequired);
         }
+    }
+
+    private Integer persistSegments(Material material, List<AsrSegment> segments) {
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> persistSegmentsNow(material, segments));
+        }
+        return persistSegmentsNow(material, segments);
+    }
+
+    private Integer persistSegmentsNow(Material material, List<AsrSegment> segments) {
+        Material current = materialMapper.selectById(material.getId());
+        if (current == null) {
+            return null;
+        }
+        if (current.getMaterialType() != MaterialType.VIDEO
+                || !Objects.equals(current.getObjectKey(), material.getObjectKey())) {
+            return current.getDurationSec();
+        }
+        return replaceSegments(current, segments);
     }
 
     public boolean hasSegments(Long materialId) {
@@ -74,8 +112,13 @@ public class VideoTranscriptionService {
             return;
         }
         // 与重新上传和删除材料按相同顺序锁定材料行与字幕段。
-        Material material = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
-                .eq(Material::getId, materialId).last("FOR UPDATE"));
+        var materialQuery = Wrappers.<Material>lambdaQuery().eq(Material::getId, materialId);
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            materialQuery.last("FOR UPDATE");
+        } else {
+            localRowLockManager.lockRow("material", materialId);
+        }
+        Material material = materialMapper.selectOne(materialQuery);
         if (material == null) {
             throw new IllegalArgumentException("材料不存在");
         }

@@ -7,6 +7,7 @@ import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.service.MaterialService;
 import com.sujistudy.service.PreprocessMessage;
 import com.sujistudy.service.PreprocessProducer;
+import com.sujistudy.service.TaskQueueGateway;
 import com.sujistudy.service.VideoTranscriptionService;
 import com.sujistudy.storage.StorageProvider;
 import com.sujistudy.videoimport.VideoImportException;
@@ -15,6 +16,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.FileSystemUtils;
 
@@ -57,7 +59,7 @@ public class IlearnService {
     private final MaterialMapper materialMapper;
     private final StorageProvider storageProvider;
     private final VideoTranscriptionService videoTranscriptionService;
-    private final PreprocessProducer preprocessProducer;
+    private TaskQueueGateway taskQueueGateway;
     private final Clock clock;
     private final ConcurrentHashMap<Long, PendingChallenge> pendingChallenges = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, PendingQrLogin> pendingQrLogins = new ConcurrentHashMap<>();
@@ -78,7 +80,7 @@ public class IlearnService {
                          MaterialMapper materialMapper,
                          StorageProvider storageProvider,
                          VideoTranscriptionService videoTranscriptionService,
-                         PreprocessProducer preprocessProducer) {
+                         @Nullable PreprocessProducer preprocessProducer) {
         this(authConfigService, sessionStore, client, materialService, materialMapper,
                 storageProvider, videoTranscriptionService, preprocessProducer, Clock.systemUTC());
     }
@@ -99,9 +101,16 @@ public class IlearnService {
         this.materialMapper = materialMapper;
         this.storageProvider = storageProvider;
         this.videoTranscriptionService = videoTranscriptionService;
-        this.preprocessProducer = preprocessProducer;
+        this.taskQueueGateway = preprocessProducer == null ? null : TaskQueueGateway.preprocessOnly(preprocessProducer);
         this.clock = clock;
         this.rangeEngine = RangeDownloadEngine.fromEnvironment(storageProvider);
+    }
+
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
     }
 
     public IlearnSessionView getSession(Long userId) {
@@ -456,7 +465,10 @@ public class IlearnService {
                 }
 
                 try {
-                    preprocessProducer.publish(new PreprocessMessage(material.getId()));
+                    if (taskQueueGateway == null) {
+                        throw new IllegalStateException("预处理任务队列未初始化");
+                    }
+                    taskQueueGateway.enqueuePreprocess(material.getId());
                 } catch (RuntimeException exception) {
                     LOGGER.error("学在吉大导入视频材料 {} 预处理入队失败", material.getId(), exception);
                     material.setStatus("FAILED");
@@ -532,7 +544,8 @@ public class IlearnService {
     }
 
     private void requireLocalMode() {
-        if (!"local".equals(authConfigService.config().deployMode())) {
+        String deployMode = authConfigService.config().deployMode();
+        if (!"local".equals(deployMode) && !"desktop".equals(deployMode)) {
             throw new VideoImportUnsupportedException("仅本地版支持学在吉大导入");
         }
     }

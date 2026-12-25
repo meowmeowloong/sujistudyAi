@@ -2,6 +2,7 @@ package com.sujistudy.controller;
 
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.UploadSession;
+import com.sujistudy.service.DuplicateMaterialException;
 import com.sujistudy.service.UploadFingerprintConflictException;
 import com.sujistudy.service.UploadPresignUnsupportedException;
 import com.sujistudy.service.UploadService;
@@ -103,6 +104,13 @@ public class UploadController {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, String> invalidArgument(IllegalArgumentException exception) {
         return Map.of("error", Objects.toString(exception.getMessage(), "上传参数无效"));
+    }
+
+    @ExceptionHandler(DuplicateMaterialException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public Map<String, Object> duplicateMaterial(DuplicateMaterialException exception) {
+        return Map.of("error", exception.getMessage(), "code", "DUPLICATE_MATERIAL",
+                "materialId", exception.getMaterialId());
     }
 
     @ExceptionHandler(UploadFingerprintConflictException.class)

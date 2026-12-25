@@ -3,6 +3,7 @@ package com.sujistudy.llm;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.sujistudy.entity.SystemModelConfig;
 import com.sujistudy.entity.UserLlmConfig;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.SystemModelConfigMapper;
 import com.sujistudy.mapper.UserLlmConfigMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,6 +40,7 @@ public class LlmConfigService {
     private final ModelEndpointSecurity endpointSecurity;
     private final SecretKeySpec key;
     private final SecureRandom random = new SecureRandom();
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public LlmConfigService(UserLlmConfigMapper mapper,
                             @Value("${SUJISTUDY_SECRET_KEY}") String secret,
@@ -71,6 +73,13 @@ public class LlmConfigService {
         }
     }
 
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
+    }
+
     @Transactional
     public void save(Long userId, String baseUrl, String model, String apiKey) {
         save(userId, ModelCapability.CHAT, baseUrl, model, apiKey);
@@ -82,7 +91,14 @@ public class LlmConfigService {
         String modelName = validateModel(model);
         String slot = capability.name();
         if (apiKey == null || apiKey.isBlank()) {
-            if (mapper.lockSlot(userId, slot) == null) {
+            boolean exists;
+            if (localRowLockManager.supportsSelectForUpdate()) {
+                exists = mapper.lockSlot(userId, slot) != null;
+            } else {
+                localRowLockManager.lockRow("user_llm_config", userId + ":" + slot);
+                exists = mapper.findByUserAndCapability(userId, slot) != null;
+            }
+            if (!exists) {
                 throw new IllegalArgumentException("首次保存必须提供 API Key");
             }
             mapper.updateSlotEndpoint(userId, slot, url, modelName);
@@ -145,7 +161,14 @@ public class LlmConfigService {
         String modelName = validateModel(model);
         String slot = capability.name();
         if (apiKey == null || apiKey.isBlank()) {
-            if (systemMapper.lockSlot(slot) == null) {
+            boolean exists;
+            if (localRowLockManager.supportsSelectForUpdate()) {
+                exists = systemMapper.lockSlot(slot) != null;
+            } else {
+                localRowLockManager.lockRow("system_model_config", slot);
+                exists = systemMapper.findByCapability(slot) != null;
+            }
+            if (!exists) {
                 throw new IllegalArgumentException("首次保存必须提供 API Key");
             }
             systemMapper.updateSlotEndpoint(slot, url, modelName);

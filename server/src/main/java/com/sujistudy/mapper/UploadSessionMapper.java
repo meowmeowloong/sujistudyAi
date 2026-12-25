@@ -14,6 +14,24 @@ import java.util.List;
 
 public interface UploadSessionMapper extends BaseMapper<UploadSession> {
 
+    @Select("""
+            SELECT m.id
+            FROM upload_session u
+            JOIN material m ON m.id = u.material_id
+            WHERE m.user_id = #{userId}
+              AND u.status = 'DONE'
+              AND u.file_hash LIKE 'zip-sha256:%'
+              AND u.file_hash = #{fileHash}
+              AND u.file_size = #{fileSize}
+              AND m.id <> #{materialId}
+            ORDER BY u.id DESC
+            LIMIT 1
+            """)
+    Long findDuplicateMaterial(@Param("userId") Long userId,
+                               @Param("fileHash") String fileHash,
+                               @Param("fileSize") Long fileSize,
+                               @Param("materialId") Long materialId);
+
     @Update("""
             UPDATE upload_session
             SET done_parts = #{doneParts}

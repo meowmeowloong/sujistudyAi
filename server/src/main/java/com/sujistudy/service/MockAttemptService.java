@@ -46,6 +46,7 @@ public class MockAttemptService {
     private final KnowledgeStateService knowledge;
     private final QuotaService quota;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private SamplePackService samplePackService;
 
     public MockAttemptService(HarnessOrchestrator orchestrator, PaperService papers, MockAttemptMapper attempts,
                               MockAttemptAnswerMapper answers, LlmSupport llmSupport, KnowledgeStateService knowledge) {
@@ -65,12 +66,18 @@ public class MockAttemptService {
         this.quota = quota;
     }
 
+    @Autowired(required = false)
+    public void setSamplePackService(SamplePackService samplePackService) {
+        this.samplePackService = samplePackService;
+    }
+
     // 判分读取已提交的模型配置，避免从旧快照重新缓存已替换的 Key。
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Diagnosis submit(String runId, Long userId, Long paperId, List<SubmittedAnswer> submissions) {
         orchestrator.requireOwnedRun(runId, userId);
         PaperService.PaperView answerPaper = papers.answerForBlank(runId, paperId);
-        List<MockAttemptAnswer> graded = grade(userId, answerPaper.questions(), answersByNumber(submissions));
+        List<MockAttemptAnswer> graded = grade(runId, userId, answerPaper.questions(),
+                answersByNumber(submissions));
 
         MockAttempt attempt = new MockAttempt();
         attempt.setRunId(runId);
@@ -156,7 +163,8 @@ public class MockAttemptService {
         return result;
     }
 
-    private List<MockAttemptAnswer> grade(Long userId, List<QuestionView> questions, Map<Integer, String> submitted) {
+    private List<MockAttemptAnswer> grade(String runId, Long userId, List<QuestionView> questions,
+                                          Map<Integer, String> submitted) {
         List<MockAttemptAnswer> graded = new ArrayList<>();
         List<SubjectiveQuestion> subjective = new ArrayList<>();
         Map<Integer, MockAttemptAnswer> pending = new HashMap<>();
@@ -192,9 +200,32 @@ public class MockAttemptService {
             throw new IllegalArgumentException("作答包含卷外题号");
         }
         if (!subjective.isEmpty()) {
-            gradeWithModel(userId, subjective, pending);
+            if (samplePackService != null && SamplePackService.isSampleRun(runId)) {
+                gradeSampleSubjective(runId, subjective, pending);
+            } else {
+                gradeWithModel(userId, subjective, pending);
+            }
         }
         return graded;
+    }
+
+    private void gradeSampleSubjective(String runId, List<SubjectiveQuestion> questions,
+                                       Map<Integer, MockAttemptAnswer> pending) {
+        for (SubjectiveQuestion question : questions) {
+            MockAttemptAnswer row = pending.get(question.questionNo());
+            if (row == null) {
+                continue;
+            }
+            SamplePackService.OfflineGrade grade = samplePackService.gradeSampleSubjective(
+                    runId, question.questionNo(), question.studentAnswer());
+            if (grade == null) {
+                row.setCorrect(false);
+                row.setReasoning(GRADING_FAILED);
+                continue;
+            }
+            row.setCorrect(grade.correct());
+            row.setReasoning(grade.reasoning());
+        }
     }
 
     private static List<Integer> optionLetters(String text) {

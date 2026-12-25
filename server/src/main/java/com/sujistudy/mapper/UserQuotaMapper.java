@@ -1,22 +1,20 @@
 package com.sujistudy.mapper;
 
 import org.apache.ibatis.annotations.Delete;
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
 
 public interface UserQuotaMapper {
 
-    @Select("SELECT CURDATE()")
+    @SelectProvider(type = DialectSqlProvider.class, method = "today")
     LocalDate today();
 
-    @Insert("""
-            INSERT INTO user_quota (user_id, quota_date) VALUES (#{userId}, #{date})
-            ON DUPLICATE KEY UPDATE used_count = used_count
-            """)
+    @InsertProvider(type = DialectSqlProvider.class, method = "ensureUserQuota")
     void ensureDate(@Param("userId") Long userId, @Param("date") LocalDate date);
 
     @Update("""
@@ -28,7 +26,7 @@ public interface UserQuotaMapper {
     @Select("SELECT used_count FROM user_quota WHERE user_id = #{userId} AND quota_date = #{date}")
     Integer usedOn(@Param("userId") Long userId, @Param("date") LocalDate date);
 
-    @Select("SELECT used_count FROM user_quota WHERE user_id = #{userId} AND quota_date = CURDATE()")
+    @SelectProvider(type = DialectSqlProvider.class, method = "usedToday")
     Integer usedToday(@Param("userId") Long userId);
 
     @Delete("DELETE FROM user_quota WHERE user_id = #{userId} AND quota_date = #{date}")

@@ -256,6 +256,51 @@ class ExaminerAgentTest {
     }
 
     @Test
+    void selectsContrastPointsAcrossAllMaterialsWhenOutlineExceedsThirtyPoints() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        LlmSupport llmSupport = mock(LlmSupport.class);
+        EvidenceValidator validator = mock(EvidenceValidator.class);
+        QuickRefBuilder quickRefBuilder = mock(QuickRefBuilder.class);
+        var response = objectMapper.createObjectNode();
+        var pairs = response.putArray("contrasts");
+        for (int i = 0; i < 16; i += 2) {
+            pairs.addObject().put("title", "跨材料配对 " + i)
+                    .put("leftName", "左" + i).put("leftDistinction", "说明左")
+                    .put("rightName", "右" + i).put("rightDistinction", "说明右")
+                    .put("leftIndex", i).put("rightIndex", i + 1);
+        }
+        when(llmSupport.completeJson(anyString())).thenReturn(response);
+        when(quickRefBuilder.candidates(any())).thenReturn(List.of());
+        when(validator.validate(anyString(), anyString()))
+                .thenReturn(new EvidenceValidator.Validation(true, null));
+
+        List<Map<String, Object>> aligned = new ArrayList<>();
+        List<NoteClaim> claims = new ArrayList<>();
+        for (int m = 1; m <= 8; m++) {
+            for (int p = 1; p <= 6; p++) {
+                String name = "材料" + m + "考点" + p;
+                aligned.add(Map.of("section", "第" + m + "章", "point", name,
+                        "evidence", List.of(Map.of("evType", "LECTURE_PAGE",
+                                "locatorJson", "{\"materialId\":" + m + ",\"page\":" + p + "}",
+                                "snippet", name + "出处", "materialId", String.valueOf(m)))));
+                claims.add(new NoteClaim("第" + m + "章", name, name + "的详细结论。", List.of()));
+            }
+        }
+        HarnessContext ctx = new HarnessContext("run-multi-contrast", List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L), false);
+        ctx.putState("aligned", aligned);
+        ctx.putState("batches", List.of(new ClaimBatch("b1", claims, "VALID")));
+
+        new ExaminerAgent(llmSupport, validator, quickRefBuilder).execute(ctx);
+
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(llmSupport).completeJson(prompt.capture());
+        for (int m = 1; m <= 8; m++) {
+            assertTrue(prompt.getValue().contains("材料" + m + "考点1"),
+                    "易错辨析抽样应覆盖全部 8 份材料，缺少材料 " + m);
+        }
+    }
+
+    @Test
     void acceptsStringIndices() throws Exception {
         ObjectMapper objectMapper = new ObjectMapper();
         LlmSupport llmSupport = mock(LlmSupport.class);

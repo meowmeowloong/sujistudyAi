@@ -62,6 +62,9 @@ public class EvidenceValidator {
                     limit = maxPageNo(materialId, "page");
                 }
                 if (limit == null) {
+                    limit = maxPageNo(materialId, "slide");
+                }
+                if (limit == null) {
                     return invalid("缺少页数信息");
                 }
                 if (page > limit) {

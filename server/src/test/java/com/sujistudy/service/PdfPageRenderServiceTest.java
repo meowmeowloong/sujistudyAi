@@ -8,11 +8,16 @@ import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.model.MaterialType;
 import com.sujistudy.storage.StorageProvider;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
@@ -24,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -147,6 +153,75 @@ class PdfPageRenderServiceTest {
         // 损坏的 PDF 在渲染阶段失败，日志记录后不向外抛。
         verify(storageProvider).getObject("materials/7/object");
         verify(materialBlockMapper, never()).insert(any(MaterialBlock.class));
+    }
+
+    @Test
+    void preservesExistingImageBlockAndOnlyRendersMissingPages() throws IOException {
+        byte[] pdf = blankPdf(2);
+        when(storageProvider.getObject("materials/7/object"))
+                .thenAnswer(invocation -> new ByteArrayInputStream(pdf));
+        MaterialBlock existing = new MaterialBlock();
+        existing.setId(10L);
+        existing.setMaterialId(MATERIAL_ID);
+        existing.setBlockType("IMAGE");
+        existing.setPageNo(1);
+        existing.setBlockIndex(0);
+        existing.setText("""
+                {"pageNo":1,"objectKey":"materials/7/pages/page-1.png","width":1,"height":1,"sizeBytes":10}
+                """);
+        when(materialBlockMapper.selectList(any())).thenReturn(List.of(existing));
+        when(storageProvider.objectSize("materials/7/pages/page-1.png")).thenReturn(10L);
+
+        PdfPageRenderService.PageRenderResult result = service.renderPages(MATERIAL_ID);
+
+        Assertions.assertEquals(2, result.pageCount());
+        verify(materialBlockMapper, never()).delete(any());
+        verify(materialBlockMapper, never()).updateById(any(MaterialBlock.class));
+        verify(storageProvider, never()).putObject(eq("materials/7/pages/page-1.png"),
+                any(), anyLong(), anyString());
+        verify(storageProvider).putObject(eq("materials/7/pages/page-2.png"),
+                any(), anyLong(), eq("image/png"));
+        ArgumentCaptor<MaterialBlock> inserted = ArgumentCaptor.forClass(MaterialBlock.class);
+        verify(materialBlockMapper).insert(inserted.capture());
+        org.assertj.core.api.Assertions.assertThat(inserted.getValue().getPageNo()).isEqualTo(2);
+        org.assertj.core.api.Assertions.assertThat(inserted.getValue().getBlockIndex()).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(inserted.getValue().getText())
+                .contains("materials/7/pages/page-2.png");
+    }
+
+    @Test
+    void updatesExistingImageBlockInPlaceWhenObjectIsMissing() throws IOException {
+        byte[] pdf = blankPdf(1);
+        when(storageProvider.getObject("materials/7/object"))
+                .thenAnswer(invocation -> new ByteArrayInputStream(pdf));
+        MaterialBlock existing = new MaterialBlock();
+        existing.setId(11L);
+        existing.setMaterialId(MATERIAL_ID);
+        existing.setBlockType("IMAGE");
+        existing.setPageNo(1);
+        existing.setBlockIndex(4);
+        existing.setText("{\"pageNo\":1,\"objectKey\":\"materials/7/pages/page-1.png\"}");
+        when(materialBlockMapper.selectList(any())).thenReturn(List.of(existing));
+        when(storageProvider.objectSize("materials/7/pages/page-1.png")).thenThrow(new IllegalStateException("缺失"));
+
+        service.renderPages(MATERIAL_ID);
+
+        verify(materialBlockMapper, never()).delete(any());
+        verify(materialBlockMapper, never()).insert(any(MaterialBlock.class));
+        verify(materialBlockMapper).updateById(existing);
+        org.assertj.core.api.Assertions.assertThat(existing.getBlockIndex()).isEqualTo(4);
+        org.assertj.core.api.Assertions.assertThat(existing.getText()).contains("materials/7/pages/page-1.png");
+    }
+
+    private static byte[] blankPdf(int pageCount) throws IOException {
+        try (PDDocument document = new PDDocument()) {
+            for (int index = 0; index < pageCount; index++) {
+                document.addPage(new PDPage());
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
     }
 
     private static ExecutorService inlineExecutor() {

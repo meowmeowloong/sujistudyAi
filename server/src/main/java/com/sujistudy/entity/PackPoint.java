@@ -22,6 +22,16 @@ public class PackPoint {
     private String status;
     @TableField("order_index")
     private Integer orderIndex;
+    @TableField("exam_paper_hits")
+    private Integer examPaperHits = 0;
+    @TableField("past_exam_hits")
+    private Integer pastExamHits = 0;
+    @TableField("total_question_hits")
+    private Integer totalQuestionHits = 0;
+    @TableField("exam_heat_score")
+    private Double examHeatScore = 0.0;
+    @TableField("exam_years_json")
+    private String examYearsJson = null;
 
     public Long getId() {
         return id;
@@ -77,5 +87,45 @@ public class PackPoint {
 
     public void setOrderIndex(Integer orderIndex) {
         this.orderIndex = orderIndex;
+    }
+
+    public Integer getExamPaperHits() {
+        return examPaperHits;
+    }
+
+    public void setExamPaperHits(Integer examPaperHits) {
+        this.examPaperHits = examPaperHits;
+    }
+
+    public Integer getPastExamHits() {
+        return pastExamHits;
+    }
+
+    public void setPastExamHits(Integer pastExamHits) {
+        this.pastExamHits = pastExamHits;
+    }
+
+    public Integer getTotalQuestionHits() {
+        return totalQuestionHits;
+    }
+
+    public void setTotalQuestionHits(Integer totalQuestionHits) {
+        this.totalQuestionHits = totalQuestionHits;
+    }
+
+    public Double getExamHeatScore() {
+        return examHeatScore;
+    }
+
+    public void setExamHeatScore(Double examHeatScore) {
+        this.examHeatScore = examHeatScore;
+    }
+
+    public String getExamYearsJson() {
+        return examYearsJson;
+    }
+
+    public void setExamYearsJson(String examYearsJson) {
+        this.examYearsJson = examYearsJson;
     }
 }

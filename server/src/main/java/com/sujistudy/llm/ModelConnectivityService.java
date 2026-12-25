@@ -37,6 +37,7 @@ import java.util.function.Supplier;
 public class ModelConnectivityService {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
+    private static final int MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final String PIXEL_IMAGE = "data:image/png;base64,"
             + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AAAAAgABfgUN0gAAAABJRU5ErkJggg==";
     private static final byte[] SILENT_WAV = silentWav();
@@ -62,7 +63,7 @@ public class ModelConnectivityService {
     }
 
     ModelConnectivityService(LlmConfigService configs, AuthConfigService authConfig, HttpClient client, Dns resolver) {
-        this(configs, new ModelEndpointSecurity(authConfig, "", resolver), (uri, apiKey, payload, addresses) -> {
+        this(configs, new ModelEndpointSecurity(authConfig, "", resolver), (uri, apiKey, payload, addresses, maxBytes) -> {
             var builder = HttpRequest.newBuilder(uri)
                     .timeout(TIMEOUT)
                     .header("Authorization", "Bearer " + apiKey);
@@ -116,11 +117,14 @@ public class ModelConnectivityService {
 
     private ModelsResult fetchModels(String url, String key, List<InetAddress> addresses) throws InterruptedException {
         try {
-            ProbeResponse response = client.send(URI.create(url), key, null, addresses);
+            ProbeResponse response = client.send(URI.create(url), key, null, addresses, MAX_MODELS_RESPONSE_BYTES);
             if (response.status() != 200) {
                 return new ModelsResult(false, List.of(), describeError(response));
             }
-            JsonNode body = parse(response.body());
+            if (response.body() != null && response.body().length > MAX_MODELS_RESPONSE_BYTES) {
+                return new ModelsResult(false, List.of(), "模型列表响应过大（超过 2 MB）");
+            }
+            JsonNode body = parse(response.body(), MAX_MODELS_RESPONSE_BYTES);
             JsonNode data = body.path("data");
             if (!data.isArray()) {
                 return new ModelsResult(false, List.of(), "模型服务返回的响应格式不符合模型列表要求");
@@ -203,7 +207,8 @@ public class ModelConnectivityService {
                 case EMBEDDINGS -> embeddingPayload(model);
                 case CHAT -> chatPayload(capability, model);
             };
-            ProbeResponse response = client.send(URI.create(root + endpoint.path), key, payload, addresses);
+            ProbeResponse response = client.send(URI.create(root + endpoint.path), key, payload, addresses,
+                    MAX_RESPONSE_BYTES);
             if (response.status() != 200) {
                 return new ProbeOutcome(false, describeError(response));
             }
@@ -296,7 +301,11 @@ public class ModelConnectivityService {
     }
 
     private JsonNode parse(byte[] body) {
-        if (body != null && body.length <= MAX_RESPONSE_BYTES) {
+        return parse(body, MAX_RESPONSE_BYTES);
+    }
+
+    private JsonNode parse(byte[] body, int maxBytes) {
+        if (body != null && body.length <= maxBytes) {
             try {
                 JsonNode parsed = json.readTree(body);
                 if (parsed != null) {
@@ -310,7 +319,7 @@ public class ModelConnectivityService {
     }
 
     private static ProbeClient productionClient() {
-        return (uri, apiKey, payload, addresses) -> {
+        return (uri, apiKey, payload, addresses, maxBytes) -> {
             var builder = new Request.Builder()
                     .url(uri.toString())
                     .header("Authorization", "Bearer " + apiKey);
@@ -324,7 +333,7 @@ public class ModelConnectivityService {
             var client = ModelEndpointSecurity.pinnedClient(uri.toString(), TIMEOUT, addresses);
             try (var response = client.newCall(request).execute()) {
                 byte[] body = response.body() == null ? new byte[0]
-                        : response.body().byteStream().readNBytes(MAX_RESPONSE_BYTES + 1);
+                        : response.body().byteStream().readNBytes(maxBytes + 1);
                 return new ProbeResponse(response.code(), body);
             }
         };
@@ -344,7 +353,7 @@ public class ModelConnectivityService {
 
     @FunctionalInterface
     private interface ProbeClient {
-        ProbeResponse send(URI uri, String apiKey, ProbePayload payload, List<InetAddress> addresses)
+        ProbeResponse send(URI uri, String apiKey, ProbePayload payload, List<InetAddress> addresses, int maxBytes)
                 throws IOException, InterruptedException;
     }
 

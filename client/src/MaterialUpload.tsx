@@ -1,15 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { CloudUpload, GraduationCap, Link, RotateCw, Trash2, Upload, X } from 'lucide-react';
+import type { DragEvent, FormEvent } from 'react';
 import {
-  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus,
-  importVideoFromUrl, initUpload, listActiveUploads, presignUploadPart, putPresignedPart, uploadPart,
+  CloudUpload, GraduationCap, Link, Presentation, RotateCw, SquarePen, Trash2, Upload, Video, X,
+} from 'lucide-react';
+import {
+  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getMaterial, getUploadStatus,
+  importLocalFilePath, importLocalVideoPath, importVideoFromUrl, initUpload, listActiveUploads, presignUploadPart,
+  putPresignedPart, uploadPart,
 } from './api';
 import type { AuthConfig, IlearnSessionView, Material, MaterialType } from './api';
 import { GlassSelect } from './components/GlassSelect';
 import IlearnImportModal from './components/IlearnImportModal';
 import { errorMessage } from './lib/formatters';
-import { computeFileFingerprint } from './lib/fileFingerprint';
+import { computeFileFingerprint, computeZipFingerprint } from './lib/fileFingerprint';
 import { registerLocalSlide } from './lib/localSlideCache';
 import { registerLocalVideo } from './lib/localVideoCache';
 import { inferMaterialType, materialTypes, stageLabels } from './lib/materials';
@@ -51,7 +54,9 @@ type UploadItem = {
   title: string;
   type: MaterialType;
   typeInferred: boolean;
-  phase: 'queued' | 'uploading' | 'failed' | 'uploaded';
+  fromExamCard?: boolean;
+  ocrPagesSpec?: string;
+  phase: 'queued' | 'uploading' | 'failed' | 'uploaded' | 'duplicate';
   percent: number;
   acknowledgedParts: number;
   fileHash?: string;
@@ -59,6 +64,80 @@ type UploadItem = {
   uploadId?: string;
   error?: string;
 };
+
+type UploadCardKey = 'exam' | 'assignment' | 'lecture' | 'video';
+
+const uploadCards: Record<UploadCardKey, {
+  title: string;
+  description: string;
+  formats: string[];
+  inputLabel: string;
+  icon: typeof CloudUpload;
+}> = {
+  exam: {
+    title: '上传试卷 / 小测',
+    description: '可拖入或选择多份文件',
+    formats: ['PDF', 'DOCX', 'MD', '图片', 'ZIP（含 .md）'],
+    inputLabel: '选择试卷或小测文件',
+    icon: CloudUpload,
+  },
+  assignment: {
+    title: '上传作业题',
+    description: '习题与课后练习',
+    formats: ['PDF', 'DOCX', 'MD', '图片', 'ZIP（含 .md）'],
+    inputLabel: '选择作业题文件',
+    icon: SquarePen,
+  },
+  lecture: {
+    title: '上传讲义 / 课件',
+    description: 'PDF、PPT、Markdown 或笔记',
+    formats: ['PDF', 'PPTX', 'DOCX', 'MD', 'ZIP（含 .md）'],
+    inputLabel: '选择讲义或课件文件',
+    icon: Presentation,
+  },
+  video: {
+    title: '上传课程录像',
+    description: '课程录屏视频',
+    formats: ['MP4', 'MKV', 'MOV', 'WEBM'],
+    inputLabel: '选择课程录像文件',
+    icon: Video,
+  },
+};
+
+const sideUploadCardKeys: UploadCardKey[] = ['assignment', 'lecture', 'video'];
+const pdfDocumentTypes: MaterialType[] = ['LECTURE_PDF', 'PAST_EXAM', 'QUIZ', 'ASSIGNMENT'];
+
+function defaultTypeForCard(key: UploadCardKey, filename: string): { type: MaterialType; inferred: boolean } {
+  switch (key) {
+    case 'exam':
+      return { type: 'PAST_EXAM', inferred: true };
+    case 'assignment':
+      return { type: 'ASSIGNMENT', inferred: true };
+    case 'video':
+      return { type: 'VIDEO', inferred: true };
+    case 'lecture':
+      if (/\.(ppt|pptx)$/i.test(filename)) return { type: 'SLIDE', inferred: true };
+      {
+        const inferred = inferMaterialType(filename);
+        return { type: inferred ?? 'LECTURE_PDF', inferred: Boolean(inferred) };
+      }
+  }
+}
+
+function normalizePickedPaths(picked: unknown): string[] {
+  if (typeof picked === 'string') {
+    const path = picked.trim();
+    return path ? [path] : [];
+  }
+  if (Array.isArray(picked)) {
+    return picked.flatMap((item) => normalizePickedPaths(item));
+  }
+  if (picked && typeof picked === 'object' && typeof (picked as { path?: unknown }).path === 'string') {
+    const path = (picked as { path: string }).path.trim();
+    return path ? [path] : [];
+  }
+  return [];
+}
 
 class PartUploadError extends Error {
   constructor(message: string) {
@@ -98,6 +177,7 @@ async function uploadPartWithPresign(
       throw cause;
     }
   }
+  if (signal.aborted) return;
   if (presigned) {
     try {
       await putPresignedPart(presigned.url, chunk, signal);
@@ -107,6 +187,7 @@ async function uploadPartWithPresign(
       // MinIO 直传不可用时平滑回退后端中转接口。
     }
   }
+  if (signal.aborted) return;
   await uploadPart(uploadId, partNo, chunk);
 }
 
@@ -124,34 +205,49 @@ async function uploadPendingParts(
     if (!uploadedSet.has(partNo)) pending.push(partNo);
   }
   if (pending.length === 0) return;
-  let nextIndex = 0;
-  let failure: unknown;
-  async function worker() {
-    while (failure === undefined && !signal.aborted) {
-      const partNo = pending[nextIndex];
-      nextIndex += 1;
-      if (partNo === undefined) return;
-      const start = (partNo - 1) * chunkSize;
-      const end = Math.min(start + chunkSize, file.size);
-      try {
-        await uploadPartWithPresign(uploadId, partNo, file.slice(start, end), fileHash, file.size, signal);
-        if (signal.aborted) return;
-        uploadedSet.add(partNo);
-        onProgress(uploadedSet.size);
-      } catch (cause) {
-        if (signal.aborted) return;
-        failure ??= cause;
-        if (cause instanceof FingerprintConflictError) throw cause;
-        const reason = errorMessage(cause);
-        throw new PartUploadError(reason ? `第 ${partNo} 个分片上传失败：${reason}` : `第 ${partNo} 个分片上传失败`);
+  const batchController = new AbortController();
+  const batchSignal = batchController.signal;
+  const abortBatch = () => batchController.abort(signal.reason);
+  if (signal.aborted) abortBatch();
+  else signal.addEventListener('abort', abortBatch, { once: true });
+  try {
+    let nextIndex = 0;
+    let failure: unknown;
+    async function worker() {
+      while (failure === undefined && !batchSignal.aborted) {
+        const partNo = pending[nextIndex];
+        nextIndex += 1;
+        if (partNo === undefined) return;
+        const start = (partNo - 1) * chunkSize;
+        const end = Math.min(start + chunkSize, file.size);
+        try {
+          await uploadPartWithPresign(uploadId, partNo, file.slice(start, end), fileHash, file.size, batchSignal);
+          if (batchSignal.aborted) return;
+          uploadedSet.add(partNo);
+          onProgress(uploadedSet.size);
+        } catch (cause) {
+          if (signal.aborted) {
+            abortBatch();
+            return;
+          }
+          if (failure !== undefined) return;
+          failure = cause;
+          batchController.abort(cause);
+          if (cause instanceof FingerprintConflictError) throw cause;
+          const reason = errorMessage(cause);
+          throw new PartUploadError(reason ? `第 ${partNo} 个分片上传失败：${reason}` : `第 ${partNo} 个分片上传失败`);
+        }
       }
     }
+    const workerCount = Math.min(uploadConcurrency, pending.length);
+    const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+    if (signal.aborted) return;
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    if (failure !== undefined) throw failure;
+  } finally {
+    signal.removeEventListener('abort', abortBatch);
   }
-  const workerCount = Math.min(uploadConcurrency, pending.length);
-  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
-  if (signal.aborted) return;
-  const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  if (rejected) throw rejected.reason;
 }
 
 function readPendingUploads(): PendingUploadRecord[] {
@@ -193,9 +289,11 @@ function prunePendingUploads(activeUploadIds: Set<string>, userId: number) {
 }
 
 export default function MaterialUpload({
-  userId, onUploaded, onMaterialDeleted, materials = [], materialsLoaded = false, isMaterialDeleted,
+  userId, deployMode: deployModeProp, onUploaded, onMaterialDeleted, materials = [], materialsLoaded = false,
+  isMaterialDeleted,
 }: {
   userId?: number;
+  deployMode?: AuthConfig['deployMode'];
   onUploaded?: (material: Material) => void;
   onMaterialDeleted?: (materialId: number) => void;
   materials?: Material[];
@@ -203,14 +301,15 @@ export default function MaterialUpload({
   isMaterialDeleted?: (materialId: number) => boolean;
 }) {
   const inputId = useId();
-  const fileInput = useRef<HTMLInputElement>(null);
+  const fileInputs = useRef<Partial<Record<UploadCardKey, HTMLInputElement | null>>>({});
   const [items, setItems] = useState<UploadItem[]>([]);
   const [interrupted, setInterrupted] = useState<InterruptedUpload[]>([]);
   const nextId = useRef(0);
-  const dragDepth = useRef(0);
-  const [dragging, setDragging] = useState(false);
+  const dragDepths = useRef<Record<UploadCardKey, number>>({ exam: 0, assignment: 0, lecture: 0, video: 0 });
+  const [draggingCard, setDraggingCard] = useState<UploadCardKey | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [deployMode, setDeployMode] = useState<AuthConfig['deployMode'] | null>(null);
+  const [configDeployMode, setConfigDeployMode] = useState<AuthConfig['deployMode'] | null>(deployModeProp ?? null);
+  const deployMode = deployModeProp ?? configDeployMode;
   const [ilearnSession, setIlearnSession] = useState<IlearnSessionView | null>(null);
   const [ilearnTrigger, setIlearnTrigger] = useState<HTMLElement | null>(null);
   const [importUrl, setImportUrl] = useState('');
@@ -218,6 +317,11 @@ export default function MaterialUpload({
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
   const [importedTitle, setImportedTitle] = useState('');
+
+  const [importingLocal, setImportingLocal] = useState(false);
+  const [localImportError, setLocalImportError] = useState('');
+  const [localImportedTitle, setLocalImportedTitle] = useState('');
+  const [pickingLocal, setPickingLocal] = useState(false);
   const active = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const onUploadedRef = useRef(onUploaded);
@@ -234,13 +338,20 @@ export default function MaterialUpload({
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    void getAuthConfig(controller.signal).then((config) => {
-      if (!controller.signal.aborted) setDeployMode(config.deployMode);
+    if (deployModeProp) {
+      setConfigDeployMode(deployModeProp);
+      return () => controller.abort();
+    }
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
+      return getAuthConfig(controller.signal);
+    }).then((config) => {
+      if (!controller.signal.aborted) setConfigDeployMode(config?.deployMode ?? null);
     }).catch(() => {
       // 只有确认部署形态为本地版时才显示学在吉大与链接导入入口。
     });
     return () => controller.abort();
-  }, []);
+  }, [deployModeProp]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -305,10 +416,16 @@ export default function MaterialUpload({
   }, [uploading]);
 
   useEffect(() => {
-    if (deployMode !== 'local') return;
+    if (deployMode !== 'local' && deployMode !== 'desktop') return;
     const controller = new AbortController();
-    void getIlearnSession(controller.signal).then((result) => {
-      if (!controller.signal.aborted) setIlearnSession(result);
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
+      return getIlearnSession(controller.signal);
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setIlearnSession(result ?? {
+        connected: false, studentName: null, studentNo: null, schoolName: null, updatedAt: null,
+      });
     }).catch(() => {
       if (!controller.signal.aborted) {
         setIlearnSession({
@@ -319,20 +436,21 @@ export default function MaterialUpload({
     return () => controller.abort();
   }, [deployMode]);
 
-  const locked = uploading || importing || interrupted.some((entry) => entry.phase !== 'idle');
+  const locked = uploading || importing || importingLocal || interrupted.some((entry) => entry.phase !== 'idle');
   const queued = items.filter((item) => item.phase === 'queued');
   const materialsById = new Map(materials.map((material) => [material.id, material]));
 
-  function addFiles(files: File[]) {
+  function addFiles(files: File[], card: UploadCardKey) {
     const added = files.map((file): UploadItem => {
-      const inferred = inferMaterialType(file.name);
+      const { type, inferred } = defaultTypeForCard(card, file.name);
       return {
         id: ++nextId.current,
         file,
         filename: file.name,
         title: file.name,
-        type: inferred ?? 'LECTURE_PDF',
-        typeInferred: Boolean(inferred),
+        type,
+        typeInferred: inferred,
+        fromExamCard: card === 'exam',
         phase: 'queued',
         percent: 0,
         acknowledgedParts: 0,
@@ -365,22 +483,39 @@ export default function MaterialUpload({
     const totalParts = Math.ceil(file.size / chunkSize);
     let operation = '创建材料';
     try {
-      if (!material) {
-        material = await createMaterial(item.type, item.title.trim() || file.name);
-        if (signal.aborted) return;
-        updateItem(item.id, { material });
-      }
-
       if (!fileHash) {
         operation = '计算文件指纹';
-        fileHash = await computeFileFingerprint(file);
+        fileHash = /\.zip$/i.test(file.name)
+          ? `zip-sha256:${await computeZipFingerprint(file)}`
+          : await computeFileFingerprint(file);
         if (signal.aborted) return;
         updateItem(item.id, { fileHash });
       }
 
+      if (!material) {
+        const title = item.title.trim() || file.name;
+        const pagesSpec = item.ocrPagesSpec?.trim();
+        material = pagesSpec
+          ? await createMaterial(item.type, title, pagesSpec)
+          : await createMaterial(item.type, title);
+        if (signal.aborted) return;
+        updateItem(item.id, { material });
+      }
+
       if (!uploadId) {
         operation = '初始化上传';
-        const session = await initUpload(material.id, totalParts, { fileHash, fileSize: file.size });
+        let session;
+        try {
+          session = await initUpload(material.id, totalParts, { fileHash, fileSize: file.size });
+        } catch (cause) {
+          if (!(cause instanceof ApiError) || cause.code !== 'DUPLICATE_MATERIAL' || !cause.materialId) throw cause;
+          await deleteMaterial(material.id);
+          if (signal.aborted) return;
+          const existing = await getMaterial(cause.materialId, signal);
+          if (signal.aborted) return;
+          updateItem(item.id, { phase: 'duplicate', file: undefined, material: existing });
+          return existing;
+        }
         if (signal.aborted) return;
         uploadId = session.uploadId;
         updateItem(item.id, { uploadId });
@@ -495,7 +630,9 @@ export default function MaterialUpload({
     let operation = '读取上传进度';
     try {
       operation = '计算文件指纹';
-      const fileHash = await computeFileFingerprint(file);
+      const fileHash = /\.zip$/i.test(file.name)
+        ? `zip-sha256:${await computeZipFingerprint(file)}`
+        : await computeFileFingerprint(file);
       if (signal.aborted) return;
       operation = '读取上传进度';
       const status = await getUploadStatus(entry.uploadId, signal);
@@ -610,43 +747,155 @@ export default function MaterialUpload({
     }
   }
 
-  return <section className="upload-panel" aria-labelledby={`${inputId}-heading`}>
-    <div className={`upload-dropzone${dragging && !locked ? ' is-dragging' : ''}`}
-      onDragEnter={(event) => {
+  const canPickLocalVideo = typeof window !== 'undefined' && typeof window.sujistudyDesktop?.pickVideoFile === 'function';
+  const canPickLocalFile = typeof window !== 'undefined' && typeof window.sujistudyDesktop?.pickMaterialFiles === 'function';
+
+  async function pickLocalAndImport(key: UploadCardKey) {
+    const bridge = typeof window === 'undefined' ? undefined : window.sujistudyDesktop;
+    const signal = lifetime.current?.signal;
+    if (pickingLocal || active.current || !signal || signal.aborted) return;
+    const isVideo = key === 'video';
+    const pick = isVideo
+      ? (bridge?.pickVideoFile ? () => bridge.pickVideoFile!() : undefined)
+      : (bridge?.pickMaterialFiles ? () => bridge.pickMaterialFiles!(key) : undefined);
+    if (typeof pick !== 'function') return;
+    setPickingLocal(true);
+    setLocalImportError('');
+    setLocalImportedTitle('');
+    try {
+      const paths = normalizePickedPaths(await pick());
+      if (signal.aborted || paths.length === 0) return;
+      active.current = true;
+      setImportingLocal(true);
+      for (const path of paths) {
+        const material = isVideo
+          ? await importLocalVideoPath(path, '')
+          : await importLocalFilePath(path, localTypeForCard(key, path), '');
+        if (signal.aborted) return;
+        const label = isVideo ? '本机视频' : '本机文件';
+        setLocalImportedTitle(`${label}《${material?.title ?? path}》`);
+        if (material) onUploadedRef.current?.(material);
+      }
+    } catch (cause) {
+      if (!signal.aborted) {
+        setLocalImportError(errorMessage(cause) || (isVideo ? '本机视频引用失败，请检查路径后重试。' : '本机文件引用失败，请检查路径后重试。'));
+      }
+    } finally {
+      active.current = false;
+      if (!signal.aborted) {
+        setPickingLocal(false);
+        setImportingLocal(false);
+      }
+    }
+  }
+
+  function localTypeForCard(key: UploadCardKey, filePath: string): MaterialType {
+    if (key === 'exam') return 'PAST_EXAM';
+    if (key === 'assignment') return 'ASSIGNMENT';
+    if (key === 'video') return 'VIDEO';
+    return /\.(ppt|pptx)$/i.test(filePath) ? 'SLIDE' : 'LECTURE_PDF';
+  }
+
+  function cardDropHandlers(key: UploadCardKey) {
+    return {
+      onDragEnter(event: DragEvent<HTMLDivElement>) {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        dragDepth.current += 1;
-        setDragging(true);
-      }}
-      onDragOver={(event) => {
+        if (locked) return;
+        dragDepths.current[key] += 1;
+        setDraggingCard(key);
+      },
+      onDragOver(event: DragEvent<HTMLDivElement>) {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = locked ? 'none' : 'copy';
-      }}
-      onDragLeave={() => {
-        dragDepth.current = Math.max(0, dragDepth.current - 1);
-        if (!dragDepth.current) setDragging(false);
-      }}
-      onDrop={(event) => {
+      },
+      onDragLeave() {
+        dragDepths.current[key] = Math.max(0, dragDepths.current[key] - 1);
+        if (!dragDepths.current[key]) {
+          setDraggingCard((current) => current === key ? null : current);
+        }
+      },
+      onDrop(event: DragEvent<HTMLDivElement>) {
         event.preventDefault();
-        dragDepth.current = 0;
-        setDragging(false);
-        if (!locked) addFiles(Array.from(event.dataTransfer.files));
-      }}>
-      <div className="upload-dropzone-fields">
-        <span className="upload-dropzone-icon"><CloudUpload aria-hidden="true" /></span>
-        <div>
-          <h2 id={`${inputId}-heading`}>拖入文件即可上传</h2>
-          <p id={`${inputId}-help`} className="muted">支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片及包含 Markdown（.md）文件的 ZIP 压缩包。</p>
-        </div>
-        <button type="button" className="primary" disabled={locked} aria-describedby={`${inputId}-help`}
-          onClick={() => fileInput.current?.click()}>选择文件</button>
-        <input ref={fileInput} hidden type="file" multiple disabled={locked} aria-label="选择文件" onChange={(event) => {
-          if (event.target.files) addFiles(Array.from(event.target.files));
-          event.target.value = '';
-        }} />
+        dragDepths.current[key] = 0;
+        setDraggingCard(null);
+        if (!locked) addFiles(Array.from(event.dataTransfer.files), key);
+      },
+    };
+  }
+
+  function renderUploadCard(key: UploadCardKey, main = false) {
+    const card = uploadCards[key];
+    const Icon = card.icon;
+    const headingId = key === 'exam' ? `${inputId}-heading` : `${inputId}-${key}-heading`;
+    const descriptionId = `${inputId}-${key}-description`;
+    const Heading = main ? 'h2' : 'h3';
+    const desktopLocalVideo = key === 'video' && deployMode === 'desktop' && canPickLocalVideo;
+    const desktopLocalFile = key !== 'video' && deployMode === 'desktop' && canPickLocalFile;
+    const desktopZeroCopy = desktopLocalVideo || desktopLocalFile;
+    const description = desktopLocalVideo ? '免拷贝引用本机视频' : card.description;
+    const actionLabel = desktopLocalVideo
+      ? (pickingLocal ? '正在选择…' : importingLocal ? '正在引用…' : '选择本机视频')
+      : desktopLocalFile
+        ? (pickingLocal ? '正在选择…' : importingLocal ? '正在引用…' : '选择本机文件')
+        : '选择文件';
+    return <div
+      key={key}
+      className={`upload-card glass upload-card--${key}${main ? ' upload-main-card' : ''}${draggingCard === key && !locked ? ' is-dragging' : ''}`}
+      role="group"
+      aria-labelledby={headingId}
+      aria-describedby={descriptionId}
+      {...cardDropHandlers(key)}
+    >
+      <div className="upload-card-heading">
+        <span className="upload-card-icon"><Icon aria-hidden="true" /></span>
+        <Heading id={headingId}>{card.title}</Heading>
       </div>
-      {deployMode === 'local' && <div className="upload-ilearn">
+      {desktopLocalFile
+        ? <ul id={descriptionId} className="upload-format-chips" role="list" aria-label="支持格式">
+          {card.formats.map((format) => <li key={format} className="upload-format-chip">{format}</li>)}
+        </ul>
+        : <p id={descriptionId} className="upload-card-description muted">{description}</p>}
+      <button type="button" className="upload-card-button"
+        disabled={locked || (desktopZeroCopy && (pickingLocal || importingLocal))}
+        onClick={() => {
+          if (desktopZeroCopy) {
+            void pickLocalAndImport(key);
+          } else {
+            fileInputs.current[key]?.click();
+          }
+        }}>
+        <Upload aria-hidden="true" />
+        {actionLabel}
+      </button>
+      <input
+        ref={(node) => { fileInputs.current[key] = node; }}
+        hidden
+        type="file"
+        multiple
+        disabled={locked}
+        aria-label={card.inputLabel}
+        onChange={(event) => {
+          if (event.target.files) addFiles(Array.from(event.target.files), key);
+          event.target.value = '';
+        }}
+      />
+    </div>;
+  }
+
+  return <section className="upload-panel" aria-labelledby={`${inputId}-heading`}>
+    <div className="upload-dropzone upload-deck">
+      <div className="upload-card-grid">
+        {renderUploadCard('exam', true)}
+        <div className="upload-side-cards">
+          {sideUploadCardKeys.map((key) => renderUploadCard(key))}
+        </div>
+      </div>
+      {deployMode === 'desktop' && importingLocal && <p role="status">正在读取本机材料并加入材料库…</p>}
+      {deployMode === 'desktop' && localImportedTitle && <p role="status">已引用{localImportedTitle}</p>}
+      {deployMode === 'desktop' && localImportError && <p className="error" role="alert">{localImportError}</p>}
+      {(deployMode === 'local' || deployMode === 'desktop') && <div className="upload-ilearn">
         <div className="upload-ilearn-heading">
           <h3><GraduationCap aria-hidden="true" />从学在吉大导入</h3>
           {ilearnSession?.connected
@@ -675,6 +924,9 @@ export default function MaterialUpload({
           const stage = material?.preprocessStage;
           const prepared = material?.status === 'READY';
           const failed = material?.status === 'FAILED';
+          const isPdf = /\.pdf$/i.test(item.filename);
+          const isDocumentType = pdfDocumentTypes.includes(item.type);
+          const showQuickSwitch = item.fromExamCard || item.type === 'PAST_EXAM' || item.type === 'QUIZ';
           return <li className="upload-item" key={item.id}>
             <div className="upload-item-heading">
               <strong>{item.filename}</strong>
@@ -685,6 +937,12 @@ export default function MaterialUpload({
               </button>}
             </div>
             {item.phase === 'queued' && <div className="upload-item-fields">
+              {showQuickSwitch && <div className="upload-quick-switch" role="group" aria-label={`快速切换真题或小测：${item.filename}`}>
+                <button type="button" className="upload-quick-pill" aria-pressed={item.type === 'PAST_EXAM'} disabled={locked}
+                  onClick={() => updateItem(item.id, { type: 'PAST_EXAM', typeInferred: true })}>真题</button>
+                <button type="button" className="upload-quick-pill" aria-pressed={item.type === 'QUIZ'} disabled={locked}
+                  onClick={() => updateItem(item.id, { type: 'QUIZ', typeInferred: true })}>小测</button>
+              </div>}
               <div>
                 <label htmlFor={`${fieldId}-type`}>材料类型</label>
                 <GlassSelect
@@ -704,6 +962,13 @@ export default function MaterialUpload({
                 <input id={`${fieldId}-title`} value={item.title} disabled={locked} placeholder="默认使用文件名"
                   onChange={(event) => updateItem(item.id, { title: event.target.value })} />
               </div>
+              {isPdf && isDocumentType && <div className="upload-pages-field">
+                <label htmlFor={`${fieldId}-ocr-pages`}>识别页码范围</label>
+                <input id={`${fieldId}-ocr-pages`} value={item.ocrPagesSpec ?? ''} disabled={locked}
+                  placeholder="默认全部页码，或填 1-5, 8"
+                  onChange={(event) => updateItem(item.id, { ocrPagesSpec: event.target.value })} />
+                <p className="muted">留空将识别全部页码，不限制页数。</p>
+              </div>}
               <p id={`${fieldId}-description`} className="muted">{materialTypes[item.type].description}</p>
               {!item.typeInferred && <p className="muted">未能根据扩展名识别类型，已默认设为「讲义与笔记」，请核对（可切换）。</p>}
             </div>}
@@ -717,6 +982,7 @@ export default function MaterialUpload({
               {!!item.file?.size && <button type="button" disabled={locked} onClick={() => void startUploads([item])}
                 aria-label={`继续上传：${item.filename}`}>继续上传</button>}
             </div>}
+            {item.phase === 'duplicate' && <p className="muted" role="status">已存在相同材料，无需重复上传</p>}
             {item.phase === 'uploaded' && <p className={failed ? 'error' : 'muted'} role="status">
               {prepared ? '预处理完成' : failed ? '预处理失败' : stage ? stageLabels[stage] ?? '正在预处理' : '已上传，等待预处理'}
             </p>}
@@ -772,7 +1038,7 @@ export default function MaterialUpload({
       </div>
     </section>}
 
-    {deployMode === 'local' && <>
+    {(deployMode === 'local' || deployMode === 'desktop') && <>
       <details className="upload-import">
         <summary><Link aria-hidden="true" />通过视频链接直接导入</summary>
         <form className="upload-form" onSubmit={(event) => void importVideo(event)}>

@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -36,6 +37,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -47,7 +49,7 @@ public class HarnessOrchestrator {
 
     private final HarnessRunMapper harnessRunMapper;
     private final AgentRunMapper agentRunMapper;
-    private final HarnessProducer producer;
+    private TaskQueueGateway taskQueueGateway;
     private final PackService packService;
     private final MaterialService materialService;
     private final QuotaService quota;
@@ -65,12 +67,12 @@ public class HarnessOrchestrator {
 
     @Autowired
     public HarnessOrchestrator(HarnessRunMapper harnessRunMapper, AgentRunMapper agentRunMapper,
-                               List<HarnessAgent> agentList, HarnessProducer producer, PackService packService,
+                               List<HarnessAgent> agentList, @Nullable HarnessProducer producer, PackService packService,
                                MaterialService materialService, QuotaService quota, TransactionOperations transactions,
                                @Value("${sujistudy.harness.token-soft-budget:200000}") int tokenSoftBudget) {
         this.harnessRunMapper = harnessRunMapper;
         this.agentRunMapper = agentRunMapper;
-        this.producer = producer;
+        this.taskQueueGateway = producer == null ? null : TaskQueueGateway.harnessOnly(producer);
         this.packService = packService;
         this.materialService = materialService;
         this.quota = quota;
@@ -81,8 +83,18 @@ public class HarnessOrchestrator {
         }
     }
 
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
+    }
+
     public StartResult enqueue(List<Long> materialIds, boolean forceFailBatch, String forceFailRole, Long userId) {
-        List<Long> ids = materialIds == null ? List.of() : materialIds;
+        List<Long> ids = materialIds == null ? List.of() : materialIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
         for (Long id : ids) {
             Material material = userId == null
                     ? materialService.findById(id).orElseThrow(() -> new MaterialNotFoundException("材料不存在"))
@@ -105,7 +117,10 @@ public class HarnessOrchestrator {
             harnessRunMapper.insert(run);
             return new RunMessage(runId, ownKeyRequired);
         });
-        producer.publish(message);
+        if (taskQueueGateway == null) {
+            throw new IllegalStateException("编排任务队列未初始化");
+        }
+        taskQueueGateway.enqueueHarness(message);
         return new StartResult(runId, "PENDING");
     }
 
@@ -135,6 +150,7 @@ public class HarnessOrchestrator {
                 .map(String::strip)
                 .filter(id -> !id.isEmpty())
                 .map(Long::valueOf)
+                .distinct()
                 .toList();
         HarnessContext ctx = new HarnessContext(runId, ids, Boolean.TRUE.equals(run.getForceFailBatch()));
         Map<String, AgentRun> completed = loadCompletedSteps(runId);
@@ -406,6 +422,33 @@ public class HarnessOrchestrator {
             throw new MaterialNotFoundException("运行不存在");
         }
         return run;
+    }
+
+    public Material requireOwnedReadyMaterial(Long materialId, Long userId) {
+        if (materialId == null) {
+            throw new IllegalArgumentException("材料编号无效");
+        }
+        Material material = userId == null
+                ? materialService.findById(materialId)
+                        .orElseThrow(() -> new MaterialNotFoundException("材料不存在"))
+                : materialService.requireOwned(materialId, userId);
+        if (material == null) {
+            throw new MaterialNotFoundException("材料不存在");
+        }
+        if (!MaterialPreprocessService.STATUS_READY.equals(material.getStatus())) {
+            throw new IllegalArgumentException("材料未完成预处理，请等待或重试");
+        }
+        return material;
+    }
+
+    public void updateMaterialIds(HarnessRun run, List<Long> materialIds) {
+        String csv = materialIds == null ? "" : materialIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .map(String::valueOf)
+                .collect(Collectors.joining(","));
+        run.setMaterialIds(csv);
+        harnessRunMapper.updateById(run);
     }
 
     public RunView getRun(String runId, Long userId) {

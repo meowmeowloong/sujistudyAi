@@ -1,0 +1,14 @@
+{
+  "name": "sujistudy-trial-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SujiStudyAI 公益体验转发网关：零第三方依赖，流式透传，三层预算风控。",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  }
+}

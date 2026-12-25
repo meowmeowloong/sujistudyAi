@@ -25,6 +25,9 @@ public interface UserMapper extends BaseMapper<User> {
     @Select("SELECT id FROM `user` WHERE id = #{id} FOR UPDATE")
     Long lockById(@Param("id") Long id);
 
+    @Select("SELECT id FROM `user` WHERE id = #{id}")
+    Long selectIdById(@Param("id") Long id);
+
     @Select("""
             <script>
             SELECT id, username, email, password_hash AS passwordHash, role, status,
@@ -32,8 +35,9 @@ public interface UserMapper extends BaseMapper<User> {
             FROM `user`
             <where>
               <if test="keyword != null and keyword != ''">
-                (username LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
-                 OR email LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!')
+                <bind name="pattern" value="'%' + keyword + '%'"/>
+                (username LIKE #{pattern} ESCAPE '!'
+                 OR email LIKE #{pattern} ESCAPE '!')
               </if>
             </where>
             ORDER BY id ASC
@@ -48,8 +52,9 @@ public interface UserMapper extends BaseMapper<User> {
             FROM `user`
             <where>
               <if test="keyword != null and keyword != ''">
-                (username LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!'
-                 OR email LIKE CONCAT('%', #{keyword}, '%') ESCAPE '!')
+                <bind name="pattern" value="'%' + keyword + '%'"/>
+                (username LIKE #{pattern} ESCAPE '!'
+                 OR email LIKE #{pattern} ESCAPE '!')
               </if>
             </where>
             </script>

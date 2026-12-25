@@ -6,8 +6,12 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,15 +22,13 @@ import java.util.regex.Pattern;
 public class ArchiveContentProcessor {
 
     private static final Pattern IMG = Pattern.compile("!\\[([^\\]]*)\\]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)");
-    private static final Pattern NOISE_FILENAME = Pattern.compile(
-            ".*(logo|pay|weixin|wechat|zhifubao|alipay|qrcode|erweima|close|icon|avatar|default|spacer|loading"
-                    + "|share|reward|advert|guanggao|qgwc|quoteclose|recharge|payhelp).*",
-            Pattern.CASE_INSENSITIVE);
 
     public ProcessedContent process(long materialId, String markdown, Map<String, byte[]> referencedAssets) {
         List<KeptImage> kept = new ArrayList<>();
         List<DroppedImage> dropped = new ArrayList<>();
         Set<String> usedNames = new HashSet<>();
+        Map<String, String> objectKeysByHash = new HashMap<>();
+        Map<String, KeptImage> imagesByHash = new HashMap<>();
         String rewrittenMarkdown = markdown;
         Matcher matcher = IMG.matcher(markdown);
         while (matcher.find()) {
@@ -41,25 +43,29 @@ public class ArchiveContentProcessor {
                 dropped.add(new DroppedImage(ref, filename, "missing"));
                 continue;
             }
-            if (NOISE_FILENAME.matcher(filename).matches()) {
-                dropped.add(new DroppedImage(ref, filename, "filename"));
-                continue;
-            }
-            if (bytes.length < 3000) {
-                dropped.add(new DroppedImage(ref, filename, "too-small"));
-                continue;
-            }
 
-            BufferedImage image = readImage(bytes);
-            if (image != null && (image.getWidth() < 60 || image.getHeight() < 60)) {
-                dropped.add(new DroppedImage(ref, filename, "too-small"));
-                continue;
+            String hash = sha256(bytes);
+            String objectKey = objectKeysByHash.get(hash);
+            if (objectKey == null) {
+                objectKey = "materials/" + materialId + "/assets/" + uniqueName(filename, usedNames);
+                objectKeysByHash.put(hash, objectKey);
+                BufferedImage image = readImage(bytes);
+                Integer width = image == null ? null : image.getWidth();
+                Integer height = image == null ? null : image.getHeight();
+                KeptImage keptImage = new KeptImage(ref, objectKey, filename, width, height, bytes.length);
+                imagesByHash.put(hash, keptImage);
+                kept.add(keptImage);
+            } else {
+                KeptImage keptImage = imagesByHash.get(hash);
+                List<String> aliases = new ArrayList<>(keptImage.aliases());
+                if (!aliases.contains(ref)) {
+                    aliases.add(ref);
+                }
+                KeptImage updated = new KeptImage(keptImage.originalRef(), keptImage.objectKey(), keptImage.filename(),
+                        keptImage.width(), keptImage.height(), keptImage.sizeBytes(), List.copyOf(aliases));
+                kept.set(kept.indexOf(keptImage), updated);
+                imagesByHash.put(hash, updated);
             }
-
-            String objectKey = "materials/" + materialId + "/assets/" + uniqueName(filename, usedNames);
-            Integer width = image == null ? null : image.getWidth();
-            Integer height = image == null ? null : image.getHeight();
-            kept.add(new KeptImage(ref, objectKey, filename, width, height, bytes.length));
             rewrittenMarkdown = rewrittenMarkdown.replace("(" + ref + ")", "(" + objectKey + ")");
         }
         return new ProcessedContent(rewrittenMarkdown, kept, dropped);
@@ -70,6 +76,14 @@ public class ArchiveContentProcessor {
             return ImageIO.read(new ByteArrayInputStream(bytes));
         } catch (IOException | RuntimeException exception) {
             return null;
+        }
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("当前运行环境缺少 SHA-256 支持", exception);
         }
     }
 

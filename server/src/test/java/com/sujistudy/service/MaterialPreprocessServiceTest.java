@@ -43,6 +43,7 @@ class MaterialPreprocessServiceTest {
     private final VideoTranscriptionService transcriptionService = mock(VideoTranscriptionService.class);
     private final FrameOcrService frameOcrService = mock(FrameOcrService.class);
     private final VideoSummaryService summaryService = mock(VideoSummaryService.class);
+    private final VideoEmphasisService emphasisService = mock(VideoEmphasisService.class);
     private final PreprocessProducer producer = mock(PreprocessProducer.class);
     private final MaterialIndexService indexService = mock(MaterialIndexService.class);
     private final PdfPageRenderService pdfPageRenderService = mock(PdfPageRenderService.class);
@@ -112,6 +113,24 @@ class MaterialPreprocessServiceTest {
                 .containsExactlyInAnyOrder(MaterialPreprocessService.STATUS_PROCESSING, null, 3);
         assertThat(updates.get(2).getParamNameValuePairs().values())
                 .containsExactlyInAnyOrder(MaterialPreprocessService.STATUS_FAILED, "😀".repeat(500));
+    }
+
+    @Test
+    void processMarksFailedImmediatelyAtFirstAttemptWhenMaxAttemptsIsOne() {
+        MaterialPreprocessService singleAttemptService = new MaterialPreprocessService(materialMapper, storageProvider,
+                extractionService, questionExtractionService, transcriptionService, frameOcrService, summaryService,
+                producer, indexService, 1, "ffmpeg", "ffprobe");
+        doThrow(new IllegalStateException("未配置语音转写模型")).when(questionExtractionService).extract(MATERIAL_ID);
+
+        assertThrows(IllegalStateException.class, () -> singleAttemptService.process(MATERIAL_ID));
+
+        List<LambdaUpdateWrapper<Material>> updates = captureUpdates(3);
+        assertThat(updates.get(0).getParamNameValuePairs().values())
+                .containsExactlyInAnyOrder(MaterialPreprocessService.STATUS_PROCESSING, null, 1);
+        assertThat(updates.get(1).getParamNameValuePairs().values())
+                .containsExactly(MaterialPreprocessService.STAGE_QUESTIONS);
+        assertThat(updates.get(2).getParamNameValuePairs().values())
+                .containsExactlyInAnyOrder(MaterialPreprocessService.STATUS_FAILED, "未配置语音转写模型");
     }
 
     @ParameterizedTest
@@ -346,6 +365,63 @@ class MaterialPreprocessServiceTest {
         service.process(MATERIAL_ID);
 
         verify(pdfPageRenderService, never()).renderPagesAsync(anyLong());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MaterialType.class, names = {"PAST_EXAM", "QUIZ", "ASSIGNMENT"})
+    void refreshAfterOcrReextractsQuestionsAndRefreshesIndex(MaterialType type) {
+        material.setMaterialType(type);
+
+        service.refreshAfterOcr(MATERIAL_ID);
+
+        var order = inOrder(questionExtractionService, indexService);
+        order.verify(questionExtractionService).extract(MATERIAL_ID);
+        order.verify(indexService).indexMaterial(MATERIAL_ID);
+    }
+
+    @Test
+    void refreshAfterOcrRefreshesLectureExamplesAndIndex() {
+        material.setMaterialType(MaterialType.LECTURE_PDF);
+
+        service.refreshAfterOcr(MATERIAL_ID);
+
+        var order = inOrder(questionExtractionService, indexService);
+        order.verify(questionExtractionService).extractExamplesFromBlocks(material);
+        order.verify(indexService).indexMaterial(MATERIAL_ID);
+    }
+
+    @Test
+    void processVideoGeneratesEmphasisAfterSummaryAndBeforeIndexing() {
+        mockVideoProbe("mp4", "h264", true);
+        when(transcriptionService.hasSegments(MATERIAL_ID)).thenReturn(true);
+        when(materialMapper.update(isNull(), any())).thenReturn(1);
+        service.setVideoEmphasisService(emphasisService);
+
+        service.process(MATERIAL_ID);
+
+        var order = inOrder(summaryService, emphasisService, indexService);
+        order.verify(summaryService).generate(MATERIAL_ID);
+        order.verify(emphasisService).generate(MATERIAL_ID);
+        order.verify(indexService).indexMaterial(MATERIAL_ID);
+        List<LambdaUpdateWrapper<Material>> updates = captureUpdates(5);
+        assertThat(updates.get(4).getParamNameValuePairs().values()).containsExactlyInAnyOrder(
+                MaterialPreprocessService.STATUS_READY, MaterialPreprocessService.STAGE_DONE, null, 0);
+    }
+
+    @Test
+    void processVideoStaysReadyWhenEmphasisGenerationFails() {
+        mockVideoProbe("mp4", "h264", true);
+        when(transcriptionService.hasSegments(MATERIAL_ID)).thenReturn(true);
+        when(materialMapper.update(isNull(), any())).thenReturn(1);
+        service.setVideoEmphasisService(emphasisService);
+        doThrow(new IllegalStateException("重点提炼失败")).when(emphasisService).generate(MATERIAL_ID);
+
+        service.process(MATERIAL_ID);
+
+        verify(emphasisService).generate(MATERIAL_ID);
+        List<LambdaUpdateWrapper<Material>> updates = captureUpdates(5);
+        assertThat(updates.get(4).getParamNameValuePairs().values()).containsExactlyInAnyOrder(
+                MaterialPreprocessService.STATUS_READY, MaterialPreprocessService.STAGE_DONE, null, 0);
     }
 
     private void mockVideoProbe(String format, String codec, boolean hasAudio) {

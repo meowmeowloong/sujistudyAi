@@ -9,6 +9,7 @@ import com.sujistudy.rag.Chunk.ChunkType;
 import com.sujistudy.rag.Chunk.Locator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriUtils;
 
@@ -25,7 +26,8 @@ import java.util.Set;
 import java.util.UUID;
 
 @Component
-public class QdrantClient {
+@Profile("!desktop")
+public class QdrantClient implements VectorIndexStore {
 
     private static final int VECTOR_SIZE = 1024;
     private static final int UPSERT_BATCH_SIZE = 128;
@@ -52,6 +54,7 @@ public class QdrantClient {
         this.http = http;
     }
 
+    @Override
     public synchronized void ensureCollection() {
         HttpResponse<String> response = send("GET", "", null);
         if (response.statusCode() != 404) {
@@ -65,6 +68,7 @@ public class QdrantClient {
         requireSuccess(send("PUT", "", body));
     }
 
+    @Override
     public void upsert(List<Chunk> chunks, List<float[]> vectors) {
         List<SparseVector> sparseVectors = chunks.stream()
                 .map(chunk -> SparseVectorEncoder.encode(chunk.text()))
@@ -72,6 +76,7 @@ public class QdrantClient {
         upsert(chunks, vectors, sparseVectors);
     }
 
+    @Override
     public void upsert(List<Chunk> chunks, List<float[]> vectors, List<SparseVector> sparseVectors) {
         if (chunks.size() != vectors.size()) {
             throw new RagUnavailableException("Qdrant 写入的片段数量和向量数量不一致");
@@ -96,6 +101,7 @@ public class QdrantClient {
         }
     }
 
+    @Override
     public List<SearchHit> search(float[] vector, List<Long> materialIds, int limit) {
         if (materialIds == null || materialIds.isEmpty()) {
             return List.of();
@@ -129,6 +135,7 @@ public class QdrantClient {
         }
     }
 
+    @Override
     public List<SearchHit> queryHybrid(float[] denseVector, SparseVector sparseVector, List<Long> materialIds,
                                         int prefetchLimit, int limit) {
         if (materialIds == null || materialIds.isEmpty()) {
@@ -190,6 +197,7 @@ public class QdrantClient {
         }
     }
 
+    @Override
     public void deleteByMaterial(long materialId) {
         ObjectNode body = json.createObjectNode();
         materialMatch(body).put("value", materialId);

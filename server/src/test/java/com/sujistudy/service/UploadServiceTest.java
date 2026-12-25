@@ -9,6 +9,7 @@ import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.entity.Question;
 import com.sujistudy.entity.UploadSession;
+import com.sujistudy.entity.VideoEmphasis;
 import com.sujistudy.entity.VideoFrame;
 import com.sujistudy.entity.VideoSegment;
 import com.sujistudy.entity.VideoSummary;
@@ -18,6 +19,7 @@ import com.sujistudy.mapper.QuestionMapper;
 import com.sujistudy.mapper.UploadSessionMapper;
 import com.sujistudy.mapper.UploadSessionMapper.ActiveSession;
 import com.sujistudy.mapper.UserMapper;
+import com.sujistudy.mapper.VideoEmphasisMapper;
 import com.sujistudy.mapper.VideoFrameMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
 import com.sujistudy.mapper.VideoSummaryMapper;
@@ -71,7 +73,8 @@ class UploadServiceTest {
     void setUp() {
         var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "test");
         for (Class<?> entity : List.of(Material.class, MaterialBlock.class, Question.class,
-                UploadSession.class, VideoSegment.class, VideoFrame.class, VideoSummary.class)) {
+                UploadSession.class, VideoSegment.class, VideoFrame.class, VideoSummary.class,
+                VideoEmphasis.class)) {
             TableInfoHelper.initTableInfo(assistant, entity);
         }
 
@@ -248,6 +251,25 @@ class UploadServiceTest {
     }
 
     @Test
+    void completesReplacementAndClearsOldEmphasisWhenMapperAvailable() {
+        VideoEmphasisMapper emphasisMapper = mock(VideoEmphasisMapper.class);
+        service.setVideoEmphasisMapper(emphasisMapper);
+        String requestedKey = "materials/1/upload-1";
+        String completedKey = "stored/upload-1";
+        when(storageProvider.listParts(UPLOAD_ID)).thenReturn(List.of(1, 2));
+        when(storageProvider.complete(UPLOAD_ID, requestedKey, 2)).thenReturn(completedKey);
+        when(materialMapper.update(isNull(), any())).thenReturn(1);
+        when(uploadSessionMapper.updateById(any(UploadSession.class))).thenReturn(1);
+
+        assertEquals(completedKey, service.complete(UPLOAD_ID, USER_ID));
+
+        var order = inOrder(videoSummaryMapper, emphasisMapper, preprocessProducer);
+        order.verify(videoSummaryMapper).delete(argThat(UploadServiceTest::scopedToMaterial));
+        order.verify(emphasisMapper).delete(argThat(UploadServiceTest::scopedToMaterial));
+        order.verify(preprocessProducer).publish(new PreprocessMessage(MATERIAL_ID));
+    }
+
+    @Test
     void returnsStoredCompletionWithoutAccessingStorage() {
         String completedKey = "stored/upload-1";
         session.setObjectKey(completedKey);
@@ -388,6 +410,20 @@ class UploadServiceTest {
     }
 
     @Test
+    void rejectsDuplicateZipBeforeCreatingMultipartSession() {
+        when(uploadSessionMapper.findDuplicateMaterial(USER_ID, "zip-sha256:" + "a".repeat(64), 4096L, MATERIAL_ID))
+                .thenReturn(9L);
+
+        DuplicateMaterialException failure = assertThrows(DuplicateMaterialException.class,
+                () -> service.createSession(MATERIAL_ID, 2, USER_ID,
+                        "zip-sha256:" + "a".repeat(64), 4096L));
+
+        assertEquals(9L, failure.getMaterialId());
+        verify(storageProvider, never()).initMultipart(any());
+        verify(uploadSessionMapper, never()).insert(any(UploadSession.class));
+    }
+
+    @Test
     void persistsFileFingerprintAndSizeWhenCreatingSession() {
         when(storageProvider.initMultipart(null)).thenReturn("upload-new");
 
@@ -510,6 +546,37 @@ class UploadServiceTest {
                 .thenReturn(Optional.of("https://files.example.com/part-1"));
         assertEquals("https://files.example.com/part-1",
                 service.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID).url());
+    }
+
+    @Test
+    void disablesStorageQuotaWhenMaxBytesIsZeroAndExcludesZeroCopyLocalFiles() {
+        UserMapper userMapper = mock(UserMapper.class);
+        var unlimited = new UploadService(materialMapper, new MaterialService(materialMapper),
+                uploadSessionMapper, storageProvider, preprocessProducer, materialBlockMapper, questionMapper,
+                videoSegmentMapper, videoFrameMapper, videoSummaryMapper, transactionManager,
+                1000, 5, 0L, 24L, userMapper);
+        when(storageProvider.uploadedPartsSize(UPLOAD_ID)).thenReturn(9_999_999_999L);
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.of("https://files.example.com/unlimited"));
+        assertEquals("https://files.example.com/unlimited",
+                unlimited.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID).url());
+
+        var capped = new UploadService(materialMapper, new MaterialService(materialMapper),
+                uploadSessionMapper, storageProvider, preprocessProducer, materialBlockMapper, questionMapper,
+                videoSegmentMapper, videoFrameMapper, videoSummaryMapper, transactionManager,
+                1000, 5, 1000L, 24L, userMapper);
+        Material localVideo = new Material();
+        localVideo.setId(88L);
+        localVideo.setUserId(USER_ID);
+        localVideo.setObjectKey("materials/88/local-video.mp4");
+        localVideo.setLocalSourcePath("C:\\Videos\\huge.mp4");
+        when(materialMapper.selectList(any())).thenReturn(List.of(localVideo));
+        when(storageProvider.objectSize("materials/88/local-video.mp4")).thenReturn(99_999_999L);
+        when(storageProvider.uploadedPartsSize(UPLOAD_ID)).thenReturn(0L);
+        when(storageProvider.presignPartUrl(UPLOAD_ID, 1, Duration.ofSeconds(300)))
+                .thenReturn(Optional.of("https://files.example.com/capped"));
+        assertEquals("https://files.example.com/capped",
+                capped.presignPart(UPLOAD_ID, 1, null, null, 100L, USER_ID).url());
     }
 
     @Test

@@ -62,7 +62,7 @@ public class ArchiveImportService {
     private final StorageProvider storageProvider;
     private final ArchiveContentProcessor archiveContentProcessor;
     private final MaterialService materialService;
-    private final PreprocessProducer preprocessProducer;
+    private TaskQueueGateway taskQueueGateway;
 
     public ArchiveImportService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
                                 StorageProvider storageProvider, ArchiveContentProcessor archiveContentProcessor,
@@ -79,7 +79,14 @@ public class ArchiveImportService {
         this.storageProvider = storageProvider;
         this.archiveContentProcessor = archiveContentProcessor;
         this.materialService = materialService;
-        this.preprocessProducer = preprocessProducer;
+        this.taskQueueGateway = preprocessProducer == null ? null : TaskQueueGateway.preprocessOnly(preprocessProducer);
+    }
+
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
     }
 
     @Transactional
@@ -113,11 +120,12 @@ public class ArchiveImportService {
         PreparedArchive prepared = prepareContent(materialId, entries, markdowns.get(0));
         String cleanedKey = "materials/" + materialId + "/content.md";
         uploadAssetsAndMarkdown(prepared, cleanedKey);
+        deleteArchiveAfterCommit(objectKey);
         materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
                 .eq(Material::getId, materialId)
                 .set(Material::getObjectKey, cleanedKey)
                 .set(Material::getStatus, MaterialPreprocessService.STATUS_READY));
-        saveImageBlocks(materialId, prepared.processed().keptImages());
+        saveImageBlocks(materialId, prepared.processed().keptImages(), prepared.processed().rewrittenMarkdown());
         return new ArchiveImportResult(materialId, cleanedKey, prepared.processed().keptImages().size(),
                 prepared.droppedImages());
     }
@@ -148,17 +156,21 @@ public class ArchiveImportService {
         }
 
         PreparedArchive prepared = prepareContent(materialId, entries, markdowns.get(0));
-        String cleanedKey = sourceKey + "/content.md";
+        String cleanedKey = "materials/" + materialId + "/content.md";
+        String updatedTitle = titleFor(markdowns.get(0));
         int updated = materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
                 .eq(Material::getId, materialId)
                 .eq(Material::getObjectKey, sourceKey)
-                .set(Material::getObjectKey, cleanedKey));
+                .set(Material::getObjectKey, cleanedKey)
+                .set(Material::getTitle, updatedTitle));
         if (updated != 1) {
             return ArchivePrepareResult.notHandled();
         }
         uploadAssetsAndMarkdown(prepared, cleanedKey);
-        saveImageBlocks(materialId, prepared.processed().keptImages());
+        saveImageBlocks(materialId, prepared.processed().keptImages(), prepared.processed().rewrittenMarkdown());
+        deleteArchiveAfterCommit(sourceKey);
         material.setObjectKey(cleanedKey);
+        material.setTitle(updatedTitle);
         return ArchivePrepareResult.handled(materialId);
     }
 
@@ -178,7 +190,7 @@ public class ArchiveImportService {
             PreparedArchive prepared = prepareContent(createdId, entries, entryName);
             String cleanedKey = "materials/" + createdId + "/content.md";
             uploadAssetsAndMarkdown(prepared, cleanedKey);
-            saveImageBlocks(createdId, prepared.processed().keptImages());
+            saveImageBlocks(createdId, prepared.processed().keptImages(), prepared.processed().rewrittenMarkdown());
             materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
                     .eq(Material::getId, createdId)
                     .set(Material::getObjectKey, cleanedKey)
@@ -192,13 +204,13 @@ public class ArchiveImportService {
 
     // 拆出的材料已经带正文，入库后交回正常预处理流程做文本抽取、题目抽取与向量索引。
     private void publishPreprocess(List<Long> materialIds) {
-        if (preprocessProducer == null || materialIds.isEmpty()) {
+        if (taskQueueGateway == null || materialIds.isEmpty()) {
             return;
         }
         Runnable publish = () -> {
             for (Long materialId : materialIds) {
                 try {
-                    preprocessProducer.publish(new PreprocessMessage(materialId));
+                    taskQueueGateway.enqueuePreprocess(materialId);
                 } catch (RuntimeException exception) {
                     LOGGER.warn("拆分后的材料 {} 预处理入队失败", materialId, exception);
                 }
@@ -214,6 +226,21 @@ public class ArchiveImportService {
                 publish.run();
             }
         });
+    }
+
+    private void deleteArchiveAfterCommit(String sourceKey) {
+        Runnable cleanup = () -> deleteObjectQuietly(sourceKey);
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanup.run();
+                }
+            });
+        } else {
+            cleanup.run();
+        }
     }
 
     private void removeParentArchive(Material parent) {
@@ -373,20 +400,32 @@ public class ArchiveImportService {
         storageProvider.putObject(cleanedKey, new ByteArrayInputStream(cleaned), cleaned.length, "text/markdown");
     }
 
-    private void saveImageBlocks(Long materialId, List<KeptImage> keptImages) {
+    private void saveImageBlocks(Long materialId, List<KeptImage> keptImages, String rewrittenMarkdown) {
         materialBlockMapper.delete(Wrappers.<MaterialBlock>lambdaQuery()
                 .eq(MaterialBlock::getMaterialId, materialId)
                 .eq(MaterialBlock::getBlockType, "IMAGE"));
+        Map<String, ImageAnchor> anchors = locateImageAnchors(rewrittenMarkdown);
         ObjectMapper objectMapper = new ObjectMapper();
         int index = 0;
         for (KeptImage image : keptImages) {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("originalRef", image.originalRef());
+            metadata.put("aliases", image.aliases());
             metadata.put("objectKey", image.objectKey());
             metadata.put("filename", image.filename());
             metadata.put("width", image.width());
             metadata.put("height", image.height());
             metadata.put("sizeBytes", image.sizeBytes());
+            ImageAnchor anchor = anchors.get(image.objectKey());
+            if (anchor != null) {
+                metadata.put("lineNo", anchor.lineNo());
+                if (anchor.section() != null && !anchor.section().isBlank()) {
+                    metadata.put("section", anchor.section());
+                }
+                if (anchor.anchorText() != null && !anchor.anchorText().isBlank()) {
+                    metadata.put("anchorText", anchor.anchorText());
+                }
+            }
 
             MaterialBlock block = new MaterialBlock();
             block.setMaterialId(materialId);
@@ -399,6 +438,42 @@ public class ArchiveImportService {
             }
             materialBlockMapper.insert(block);
         }
+    }
+
+    public static Map<String, ImageAnchor> locateImageAnchors(String markdown) {
+        Map<String, ImageAnchor> anchors = new LinkedHashMap<>();
+        if (markdown == null || markdown.isBlank()) {
+            return anchors;
+        }
+        String[] lines = markdown.split("\\R");
+        String currentSection = null;
+        String lastAnchorText = null;
+        Pattern headingPattern = Pattern.compile("^#{1,6}\\s+(.+?)(?:\\s+#+)?$");
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            String trimmed = raw.strip();
+            Matcher heading = headingPattern.matcher(trimmed);
+            if (heading.matches()) {
+                currentSection = heading.group(1).replaceAll("\\*+", "").strip();
+                lastAnchorText = currentSection;
+                continue;
+            }
+            Matcher img = IMAGE_REF.matcher(raw);
+            while (img.find()) {
+                String ref = img.group(1);
+                if (!anchors.containsKey(ref)) {
+                    anchors.put(ref, new ImageAnchor(i + 1, currentSection, lastAnchorText));
+                }
+            }
+            String textOnly = IMAGE_REF.matcher(trimmed).replaceAll("").replaceAll("[*`]+", "").strip();
+            if (!textOnly.isEmpty() && !textOnly.equals("![") && !textOnly.equals("!")) {
+                lastAnchorText = textOnly.length() > 80 ? textOnly.substring(0, 80) : textOnly;
+            }
+        }
+        return anchors;
+    }
+
+    public record ImageAnchor(int lineNo, String section, String anchorText) {
     }
 
     private static Map<String, byte[]> unzip(byte[] zipBytes) {

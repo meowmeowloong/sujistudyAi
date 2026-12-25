@@ -5,6 +5,7 @@ import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
 import com.sujistudy.entity.VideoSegment;
+import com.sujistudy.extract.MaterialOcrText;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
@@ -13,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -27,17 +29,18 @@ public class MaterialIndexService {
     private final VideoSegmentMapper segments;
     private final ChunkingService chunking;
     private final EmbeddingClient embedding;
-    private final QdrantClient qdrant;
+    private final VectorIndexStore vectorIndexStore;
     private final ConcurrentHashMap<Long, LockSlot> locks = new ConcurrentHashMap<>();
 
     public MaterialIndexService(MaterialMapper materials, MaterialBlockMapper blocks, VideoSegmentMapper segments,
-                                ChunkingService chunking, EmbeddingClient embedding, QdrantClient qdrant) {
+                                ChunkingService chunking, EmbeddingClient embedding,
+                                VectorIndexStore vectorIndexStore) {
         this.materials = materials;
         this.blocks = blocks;
         this.segments = segments;
         this.chunking = chunking;
         this.embedding = embedding;
-        this.qdrant = qdrant;
+        this.vectorIndexStore = vectorIndexStore;
     }
 
     // 预处理与管理员回填共用此服务，同一材料串行重建以防删除与写入交错。
@@ -68,18 +71,30 @@ public class MaterialIndexService {
                 chunks = chunking.chunkSegments(segments.selectList(Wrappers.<VideoSegment>lambdaQuery()
                         .eq(VideoSegment::getMaterialId, materialId)
                         .orderByAsc(VideoSegment::getStartMs)));
-            } else if (type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE) {
-                // 图片块保存预览元数据或资源路径，过滤后仅索引文档文本。
-                chunks = chunking.chunkBlocks(blocks.selectList(Wrappers.<MaterialBlock>lambdaQuery()
+            } else if (type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE
+                    || type == MaterialType.PAST_EXAM || type == MaterialType.QUIZ
+                    || type == MaterialType.ASSIGNMENT) {
+                List<MaterialBlock> allBlocks = blocks.selectList(Wrappers.<MaterialBlock>lambdaQuery()
                         .eq(MaterialBlock::getMaterialId, materialId)
-                        .ne(MaterialBlock::getBlockType, "IMAGE")
-                        .orderByAsc(MaterialBlock::getBlockIndex)));
+                        .orderByAsc(MaterialBlock::getBlockIndex));
+                List<MaterialBlock> indexable = new ArrayList<>();
+                for (MaterialBlock block : allBlocks) {
+                    if (!"IMAGE".equals(block.getBlockType())) {
+                        indexable.add(block);
+                        continue;
+                    }
+                    MaterialBlock ocrBlock = MaterialOcrText.toIndexBlock(block);
+                    if (ocrBlock != null) {
+                        indexable.add(ocrBlock);
+                    }
+                }
+                chunks = chunking.chunkBlocks(indexable);
             } else {
                 return 0;
             }
 
-            qdrant.ensureCollection();
-            qdrant.deleteByMaterial(materialId);
+            vectorIndexStore.ensureCollection();
+            vectorIndexStore.deleteByMaterial(materialId);
             if (chunks.isEmpty()) {
                 return 0;
             }
@@ -96,11 +111,11 @@ public class MaterialIndexService {
 
     private void writeChunks(long materialId, List<Chunk> chunks, List<float[]> vectors) {
         try {
-            qdrant.upsert(chunks, vectors);
+            vectorIndexStore.upsert(chunks, vectors);
         } catch (RuntimeException writeFailure) {
             // 批次写入可能已部分成功，尽力清理本次写入留下的点。
             try {
-                qdrant.deleteByMaterial(materialId);
+                vectorIndexStore.deleteByMaterial(materialId);
             } catch (RuntimeException cleanupFailure) {
                 if (cleanupFailure != writeFailure) {
                     writeFailure.addSuppressed(cleanupFailure);

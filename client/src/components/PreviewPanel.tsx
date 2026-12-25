@@ -1,7 +1,10 @@
-import { ListVideo, MapPin, Play, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getMaterial, getMaterialMarkdown, listQuestions, parseLocator } from '../api';
-import type { Material, PackEvidence, Question } from '../api';
+import { ListVideo, MapPin, Play, ScanText, Square, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  getMaterial, getMaterialMarkdown, getPreviewToken, getToken, listMaterialAssets, listQuestions,
+  ocrMaterialAssets, parseLocator, refreshPreviewToken,
+} from '../api';
+import type { Material, MaterialAsset, PackEvidence, Question } from '../api';
 import { errorMessage, evidenceKind, formatOptions, formatTime, locatorNumber, questionNumber } from '../lib/formatters';
 import { isMarkdownTitle } from '../lib/materials';
 import { useVideoPreview } from '../lib/useMaterialPreview';
@@ -193,26 +196,134 @@ function EvidencePreview({ evidence, title, onVideoSummary }: {
 
 function MarkdownPreview({ materialId, title }: { materialId: number; title: string }) {
   const [text, setText] = useState<string | null>(null);
+  const [assets, setAssets] = useState<MaterialAsset[]>([]);
+  const [previewToken, setPreviewToken] = useState<string | undefined>(() => getPreviewToken());
   const [error, setError] = useState('');
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrStopping, setOcrStopping] = useState(false);
+  const [ocrNotice, setOcrNotice] = useState('');
+  const stopRequestedRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     setText(null);
+    setAssets([]);
     setError('');
+    setOcrNotice('');
+    stopRequestedRef.current = false;
+    setOcrStopping(false);
     void getMaterialMarkdown(materialId, controller.signal).then((content) => {
       if (!controller.signal.aborted) setText(content);
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(cause));
     });
-    return () => controller.abort();
+    void listMaterialAssets(materialId, controller.signal).then((items) => {
+      if (!controller.signal.aborted && Array.isArray(items)) setAssets(items);
+    }).catch(() => {
+      // 资产列表只增强图片 OCR 展示，获取失败不阻塞正文阅读。
+    });
+    if (!getPreviewToken() && getToken()) {
+      void refreshPreviewToken().then((token) => {
+        if (!controller.signal.aborted && token) setPreviewToken(token);
+      }).catch(() => {
+        // 单个图片加载失败时还会自行重试刷新令牌。
+      });
+    }
+    return () => {
+      mountedRef.current = false;
+      stopRequestedRef.current = true;
+      controller.abort();
+    };
   }, [materialId]);
+
+  const assetsByKey = useMemo(() => new Map(assets.map((item) => [item.objectKey, item])), [assets]);
+  const recognizedCount = assets.filter((item) => Boolean(item.ocrText?.trim())).length;
+  const emptyCount = assets.filter((item) => !item.ocrText?.trim() && item.ocrStatus === 'EMPTY').length;
+  const failedCount = assets.filter((item) => !item.ocrText?.trim() && item.ocrStatus === 'FAILED').length;
+  const processedCount = recognizedCount + emptyCount + failedCount;
+  const pendingCount = Math.max(0, assets.length - processedCount);
+  const progressPercent = assets.length > 0 ? Math.round((processedCount / assets.length) * 100) : 0;
+
+  async function runAssetOcr({ retryFailed = false } = {}) {
+    if (ocrBusy) return;
+    setOcrBusy(true);
+    setOcrStopping(false);
+    stopRequestedRef.current = false;
+    setOcrNotice('');
+    let batchRecognized = 0;
+    let batchFailed = 0;
+    try {
+      while (!stopRequestedRef.current) {
+        const result = await ocrMaterialAssets(materialId, { maxImages: 4, retryFailed });
+        batchRecognized += result.recognized;
+        batchFailed += result.failed;
+        const refreshed = await listMaterialAssets(materialId);
+        if (!mountedRef.current) return;
+        const nextAssets = Array.isArray(refreshed) ? refreshed : [];
+        setAssets(nextAssets);
+        // 每批完成后检查剩余数量；失败重试模式下只跑一轮避免死循环。
+        if (result.remaining <= 0 || (result.recognized === 0 && result.failed === 0) || retryFailed) {
+          const parts = [`本次新识别 ${batchRecognized} 张`];
+          if (batchFailed > 0) parts.push(`失败 ${batchFailed} 张`);
+          if (result.remaining === 0) parts.push('已全部处理完成');
+          setOcrNotice(parts.join('，'));
+          break;
+        }
+        setOcrNotice(`已识别 ${batchRecognized} 张，失败 ${batchFailed} 张，剩余 ${result.remaining} 张…`);
+        // 顺便保持预览令牌鲜活，避免长时间批处理后图片变 401。
+        if (!getPreviewToken() && getToken()) {
+          const token = await refreshPreviewToken().catch(() => null);
+          if (mountedRef.current && token) setPreviewToken(token);
+        }
+      }
+      if (stopRequestedRef.current && mountedRef.current) {
+        setOcrNotice(`已暂停：本次新识别 ${batchRecognized} 张，失败 ${batchFailed} 张（进度已保存，可随时继续）`);
+      }
+    } catch (cause) {
+      if (mountedRef.current) {
+        setOcrNotice(errorMessage(cause) || '图片识别失败，请检查视觉模型配置。');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOcrBusy(false);
+        setOcrStopping(false);
+      }
+    }
+  }
 
   return <>
     <h3>{title}</h3>
+    {assets.length > 0 && <div className="preview-markdown-toolbar">
+      <div className="preview-markdown-actions">
+        <button type="button" disabled={ocrBusy || pendingCount === 0} onClick={() => void runAssetOcr()}>
+          <ScanText aria-hidden="true" />
+          {ocrBusy
+            ? `正在识别全部图片（${processedCount}／${assets.length}）`
+            : pendingCount > 0
+              ? `识别全部图片（${processedCount}／${assets.length}）`
+              : `已全部处理（${assets.length}）`}
+        </button>
+        {ocrBusy && <button type="button" disabled={ocrStopping}
+          onClick={() => { stopRequestedRef.current = true; setOcrStopping(true); }}>
+          <Square aria-hidden="true" />
+          {ocrStopping ? '正在停止…' : '停止'}
+        </button>}
+        {!ocrBusy && failedCount > 0 && <button type="button" onClick={() => void runAssetOcr({ retryFailed: true })}>
+          重试失败项（{failedCount}）
+        </button>}
+      </div>
+      {(ocrBusy || processedCount > 0) && <div className="preview-ocr-progress">
+        <progress value={processedCount} max={assets.length} aria-label="图片识别进度" />
+        <span className="muted">{progressPercent}% · 已识别 {recognizedCount} · 无文字 {emptyCount}{failedCount > 0 ? ` · 失败 ${failedCount}` : ''}</span>
+      </div>}
+      {ocrNotice && <span className="muted" role="status">{ocrNotice}</span>}
+    </div>}
     {error && <p className="error" role="alert">{error}</p>}
     {!error && text === null && <p className="muted" role="status">正在加载 Markdown…</p>}
     {text !== null && <div className="preview-markdown" role="region" aria-label="Markdown 预览">
-      <RichText text={text} />
+      <RichText text={text} materialId={materialId} assetsByKey={assetsByKey} previewToken={previewToken} />
     </div>}
   </>;
 }
@@ -230,16 +341,18 @@ function MaterialPreview({ material, onOpenSummary }: { material: Material; onOp
 }
 
 export default function PreviewPanel({ selection, onClose, onOpenSummary }: {
-  selection: PreviewSelection;
+  selection: PreviewSelection | null;
   onClose: () => void;
   onOpenSummary: OpenSummary;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const selectionKey = selection.kind === 'material' ? `material-${selection.material.id}`
-    : JSON.stringify([selection.evidence.id, selection.evidence.evType, selection.evidence.locatorJson,
-      selection.title, selection.pointName]);
+  const selectionKey = selection === null ? null
+    : selection.kind === 'material' ? `material-${selection.material.id}`
+      : JSON.stringify([selection.evidence.id, selection.evidence.evType, selection.evidence.locatorJson,
+        selection.title, selection.pointName]);
 
   useLayoutEffect(() => {
+    if (selectionKey === null) return;
     if (window.matchMedia?.('(min-width: 65rem)').matches) {
       heading.current?.focus({ preventScroll: true });
     } else {
@@ -249,14 +362,20 @@ export default function PreviewPanel({ selection, onClose, onOpenSummary }: {
 
   return <aside className="panel preview" id="preview-panel" aria-labelledby="preview-heading">
     <header className="preview-header">
-      <h2 id="preview-heading" ref={heading} tabIndex={-1}>{selection.kind === 'material' ? '材料预览' : '出处预览'}</h2>
+      <h2 id="preview-heading" ref={heading} tabIndex={-1}>
+        {selection === null ? '原文对照' : selection.kind === 'material' ? '材料预览' : '出处预览'}
+      </h2>
       <button type="button" aria-label="关闭预览" title="关闭预览" onClick={onClose}>
         <X aria-hidden="true" />
       </button>
     </header>
-    {selection.kind === 'material' ? <MaterialPreview key={selectionKey} material={selection.material} onOpenSummary={onOpenSummary} /> : <>
-      {selection.pointName && <p className="muted">{selection.pointName}</p>}
-      <EvidencePreview key={selectionKey} evidence={selection.evidence} title={selection.title} onVideoSummary={onOpenSummary} />
-    </>}
+    {selection === null
+      ? <p className="preview-empty">已开启三栏对照阅读。点击左侧讲义中的证据胶囊、老师课堂叮嘱或历年原题，即可在此并排对照原文、课件与录像。</p>
+      : selection.kind === 'material'
+        ? <MaterialPreview key={selectionKey ?? undefined} material={selection.material} onOpenSummary={onOpenSummary} />
+        : <>
+          {selection.pointName && <p className="muted">{selection.pointName}</p>}
+          <EvidencePreview key={selectionKey ?? undefined} evidence={selection.evidence} title={selection.title} onVideoSummary={onOpenSummary} />
+        </>}
   </aside>;
 }

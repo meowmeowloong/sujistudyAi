@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getUploadStatus,
-  initUpload, listActiveUploads, listIlearnTerms, presignUploadPart, putPresignedPart, uploadPart,
+  ApiError, completeUpload, createMaterial, deleteMaterial, getAuthConfig, getIlearnSession, getMaterial, getUploadStatus,
+  importLocalFilePath, importLocalVideoPath, initUpload, listActiveUploads, listIlearnTerms, presignUploadPart,
+  putPresignedPart, uploadPart,
 } from './api';
 import type { Material, PresignedUploadPart } from './api';
 import { clearLocalVideos, getLocalVideoUrl } from './lib/localVideoCache';
@@ -15,7 +16,10 @@ vi.mock('./api', async (importOriginal) => ({
   deleteMaterial: vi.fn(),
   getAuthConfig: vi.fn(),
   getIlearnSession: vi.fn(),
+  getMaterial: vi.fn(),
   getUploadStatus: vi.fn(),
+  importLocalFilePath: vi.fn(),
+  importLocalVideoPath: vi.fn(),
   importVideoFromUrl: vi.fn(),
   initUpload: vi.fn(),
   listActiveUploads: vi.fn(),
@@ -59,51 +63,84 @@ describe('材料上传', () => {
       new ApiError('未开启 MinIO 预签名直传', 501, 'UPLOAD_PRESIGN_UNSUPPORTED'),
     );
     vi.mocked(putPresignedPart).mockResolvedValue();
+    vi.mocked(importLocalVideoPath).mockImplementation(async (path, title) => ({
+      id: 900,
+      title: title || path.split(/[\\/]/).pop() || '本地视频',
+      materialType: 'VIDEO',
+      status: 'CREATED',
+    }));
   });
 
   afterEach(() => {
     clearLocalVideos();
     localStorage.removeItem(pendingUploadsKey);
+    delete window.sujistudyDesktop;
     vi.resetAllMocks();
   });
 
-  it('接收拖放与多选文件，并分别保存类型及标题修改', async () => {
+  it('分类型卡片接收拖放与多选文件，默认类型可核对并快速切换真题与小测', async () => {
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
 
-    const dropzone = screen.getByRole('heading', { name: '拖入文件即可上传' }).closest<HTMLElement>('.upload-dropzone')!;
-    const supportedFormats = '支持多选视频、PDF、DOCX、PPT、Markdown、TXT、图片及包含 Markdown（.md）文件的 ZIP 压缩包。';
-    expect(within(dropzone).getByText(supportedFormats)).toBeVisible();
-    expect(within(dropzone).getByRole('button', { name: '选择文件' })).toHaveAccessibleDescription(supportedFormats);
-    fireEvent.drop(dropzone, {
+    const mainCard = screen.getByRole('heading', { name: '上传试卷 / 小测' }).closest<HTMLElement>('.upload-card')!;
+    expect(screen.getByText('可拖入或选择多份文件')).toBeVisible();
+    expect(screen.getByText('习题与课后练习')).toBeVisible();
+    expect(screen.getByText('PDF、PPT、Markdown 或笔记')).toBeVisible();
+    expect(screen.getByText('课程录屏视频')).toBeVisible();
+    expect(screen.queryByText(/可选 ·/)).toBeNull();
+    expect(screen.queryByText(/支持多选视频、PDF/)).toBeNull();
+    expect(screen.queryByText(/不限制视频时长与识别页数/)).toBeNull();
+    expect(screen.queryByText(/通过云端体验转发服务器/)).toBeNull();
+    expect(within(mainCard).getByRole('button', { name: '选择文件' })).toBeVisible();
+    fireEvent.dragEnter(mainCard, { dataTransfer: { types: ['Files'] } });
+    expect(mainCard).toHaveClass('is-dragging');
+    fireEvent.drop(mainCard, {
       dataTransfer: { files: [new File(['pdf'], '课程.PDF')], types: ['Files'] },
     });
-    fireEvent.change(screen.getByLabelText('选择文件'), {
-      target: { files: [new File(['ppt'], '课件.pptx'), new File(['mp4'], '录像.mp4')] },
+    expect(mainCard).not.toHaveClass('is-dragging');
+    fireEvent.change(screen.getByLabelText('选择作业题文件'), {
+      target: { files: [new File(['doc'], '作业.docx')] },
+    });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
+      target: { files: [new File(['ppt'], '课件.pptx')] },
+    });
+    fireEvent.change(screen.getByLabelText('选择课程录像文件'), {
+      target: { files: [new File(['mp4'], '录像.mp4')] },
     });
 
-    const [lecture, slides, video] = screen.getAllByRole('listitem');
-    expect(within(lecture).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
+    const [exam, assignment, slides, video] = screen.getAllByRole('listitem');
+    expect(within(exam).getByRole('button', { name: '材料类型' })).toHaveTextContent('真题');
+    expect(within(assignment).getByRole('button', { name: '材料类型' })).toHaveTextContent('作业');
     expect(within(slides).getByRole('button', { name: '材料类型' })).toHaveTextContent('课件');
     expect(within(video).getByRole('button', { name: '材料类型' })).toHaveTextContent('视频');
-    fireEvent.click(within(lecture).getByRole('button', { name: '材料类型' }));
-    fireEvent.click(within(lecture).getByRole('option', { name: '真题' }));
-    fireEvent.change(within(lecture).getByLabelText('标题'), { target: { value: '期末真题' } });
-    fireEvent.click(screen.getByRole('button', { name: '上传 3 个文件' }));
 
-    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(3));
-    expect(createMaterial).toHaveBeenNthCalledWith(1, 'PAST_EXAM', '期末真题');
-    expect(createMaterial).toHaveBeenNthCalledWith(2, 'SLIDE', '课件.pptx');
-    expect(createMaterial).toHaveBeenNthCalledWith(3, 'VIDEO', '录像.mp4');
+    const quickSwitch = within(exam).getByRole('group', { name: '快速切换真题或小测：课程.PDF' });
+    expect(within(quickSwitch).getByRole('button', { name: '真题' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(quickSwitch).getByRole('button', { name: '小测' }));
+    expect(within(exam).getByRole('button', { name: '材料类型' })).toHaveTextContent('习题与测验');
+    expect(within(quickSwitch).getByRole('button', { name: '小测' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(exam).getByRole('button', { name: '材料类型' }));
+    fireEvent.click(within(exam).getByRole('option', { name: '讲义与笔记' }));
+    expect(within(exam).getByRole('group', { name: '快速切换真题或小测：课程.PDF' })).toBeVisible();
+    fireEvent.click(within(exam).getByRole('button', { name: '小测' }));
+    fireEvent.change(within(exam).getByLabelText('标题'), { target: { value: '期末真题' } });
+    fireEvent.click(screen.getByRole('button', { name: '上传 4 个文件' }));
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(4));
+    expect(createMaterial).toHaveBeenNthCalledWith(1, 'QUIZ', '期末真题');
+    expect(createMaterial).toHaveBeenNthCalledWith(2, 'ASSIGNMENT', '作业.docx');
+    expect(createMaterial).toHaveBeenNthCalledWith(3, 'SLIDE', '课件.pptx');
+    expect(createMaterial).toHaveBeenNthCalledWith(4, 'VIDEO', '录像.mp4');
     expect(completeUpload).toHaveBeenNthCalledWith(1, 'upload-1');
     expect(completeUpload).toHaveBeenNthCalledWith(2, 'upload-2');
     expect(completeUpload).toHaveBeenNthCalledWith(3, 'upload-3');
+    expect(completeUpload).toHaveBeenNthCalledWith(4, 'upload-4');
   });
 
   it('识别文本、压缩包和图片文件，并让用户核对和修改默认类型', () => {
     render(<MaterialUpload />);
 
-    fireEvent.change(screen.getByLabelText('选择文件'), {
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
       target: { files: [
         new File(['md'], '复习笔记.md'),
         new File(['zip'], '历年试卷.ZIP'),
@@ -113,14 +150,39 @@ describe('材料上传', () => {
     });
 
     const [notes, archive, image, unknown] = screen.getAllByRole('listitem');
-    expect(within(notes).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
+    expect(within(notes).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义与笔记');
     expect(within(archive).getByRole('button', { name: '材料类型' })).toHaveTextContent('真题');
     expect(within(image).getByRole('button', { name: '材料类型' })).toHaveTextContent('习题与测验');
-    expect(within(unknown).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义');
+    expect(within(unknown).getByRole('button', { name: '材料类型' })).toHaveTextContent('讲义与笔记');
     expect(within(unknown).getByText(/请核对.*可切换/)).toBeVisible();
     fireEvent.click(within(unknown).getByRole('button', { name: '材料类型' }));
     fireEvent.click(within(unknown).getByRole('option', { name: '课件' }));
     expect(within(unknown).getByRole('button', { name: '材料类型' })).toHaveTextContent('课件');
+  });
+
+  it('PDF 文档条目可填写识别页码范围，填写后随建档提交，留空只传两参', async () => {
+    const onUploaded = vi.fn();
+    render(<MaterialUpload onUploaded={onUploaded} />);
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
+      target: { files: [
+        new File(['pdf'], '扫描讲义.pdf'),
+        new File(['pdf'], '期末试卷.pdf'),
+        new File(['ppt'], '课件.pptx'),
+      ] },
+    });
+
+    const [lecture, examPdf, slides] = screen.getAllByRole('listitem');
+    const pagesInput = within(lecture).getByLabelText('识别页码范围');
+    expect(pagesInput).toHaveAttribute('placeholder', '默认全部页码，或填 1-5, 8');
+    expect(within(examPdf).getByLabelText('识别页码范围')).toBeInTheDocument();
+    expect(within(slides).queryByLabelText('识别页码范围')).toBeNull();
+    fireEvent.change(pagesInput, { target: { value: ' 1-5, 8 ' } });
+    fireEvent.click(screen.getByRole('button', { name: '上传 3 个文件' }));
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(createMaterial).mock.calls[0]).toEqual(['LECTURE_PDF', '扫描讲义.pdf', '1-5, 8']);
+    expect(vi.mocked(createMaterial).mock.calls[1]).toEqual(['PAST_EXAM', '期末试卷.pdf']);
+    expect(vi.mocked(createMaterial).mock.calls[2]).toEqual(['SLIDE', '课件.pptx']);
   });
 
   it('一个文件分片失败时继续上传其余文件，随后从原会话续传', async () => {
@@ -131,7 +193,7 @@ describe('材料上传', () => {
     const onUploaded = vi.fn();
     const files = [new File([new Uint8Array(5 * 1024 * 1024 + 1)], '第一份.pdf'), new File(['pdf'], '第二份.pdf')];
     render(<MaterialUpload onUploaded={onUploaded} />);
-    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files } });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), { target: { files } });
     fireEvent.click(screen.getByRole('button', { name: '上传 2 个文件' }));
 
     await waitFor(() => expect(onUploaded).toHaveBeenCalledWith(expect.objectContaining({ id: 2 })));
@@ -162,7 +224,7 @@ describe('材料上传', () => {
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
     const file = new File(['hello'], '讲义.pdf');
-    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), { target: { files: [file] } });
     fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
 
     await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
@@ -193,7 +255,7 @@ describe('材料上传', () => {
     vi.mocked(putPresignedPart).mockRejectedValue(new Error('直传分片到 MinIO 失败（HTTP 403）'));
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
-    fireEvent.change(screen.getByLabelText('选择文件'), {
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
       target: { files: [new File(['fallback'], '课件.pdf')] },
     });
     fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
@@ -201,6 +263,29 @@ describe('材料上传', () => {
     await waitFor(() => expect(onUploaded).toHaveBeenCalledOnce());
     expect(uploadPart).toHaveBeenCalledWith('upload-1', 1, expect.objectContaining({ size: 8 }));
     expect(completeUpload).toHaveBeenCalledWith('upload-1');
+  });
+
+  it('重复 ZIP 初始化时复用已有材料并跳过分片上传', async () => {
+    const existing: Material = { id: 9, title: '资料.zip', materialType: 'PAST_EXAM', status: 'READY' };
+    vi.mocked(initUpload).mockRejectedValueOnce(new ApiError('该材料已上传，无需重复导入', 409, 'DUPLICATE_MATERIAL', 9));
+    vi.mocked(getMaterial).mockResolvedValueOnce(existing);
+    const onUploaded = vi.fn();
+    render(<MaterialUpload onUploaded={onUploaded} />);
+
+    fireEvent.change(screen.getByLabelText('选择试卷或小测文件'), {
+      target: { files: [new File(['zip'], '资料.zip')] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
+
+    expect(await screen.findByText('已存在相同材料，无需重复上传')).toBeVisible();
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledWith(existing));
+    expect(deleteMaterial).toHaveBeenCalledWith(1);
+    expect(initUpload).toHaveBeenCalledWith(1, 1, {
+      fileHash: expect.stringMatching(/^zip-sha256:[0-9a-f]{64}$/),
+      fileSize: 3,
+    });
+    expect(uploadPart).not.toHaveBeenCalled();
+    expect(completeUpload).not.toHaveBeenCalled();
   });
 
   it('五个分片直传时最多三片同时在飞，全部完成后才请求合并', async () => {
@@ -220,7 +305,7 @@ describe('材料上传', () => {
     const file = new File([new Uint8Array(4 * partSize + 1)], '五片讲义.pdf');
     const onUploaded = vi.fn();
     render(<MaterialUpload onUploaded={onUploaded} />);
-    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), { target: { files: [file] } });
     fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
 
     try {
@@ -258,7 +343,7 @@ describe('材料上传', () => {
     const otherFile = new File(['ok'], '另一份讲义.pdf');
     const conflictMessage = '文件指纹或大小与原上传会话不一致，请重新选择原文件或重新上传。';
     render(<MaterialUpload onUploaded={onUploaded} />);
-    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [file, otherFile] } });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), { target: { files: [file, otherFile] } });
     fireEvent.click(screen.getByRole('button', { name: '上传 2 个文件' }));
 
     try {
@@ -334,7 +419,7 @@ describe('材料上传', () => {
     const beforeUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
     expect(beforeUnload()).toBe(true);
 
-    fireEvent.change(screen.getByLabelText('选择文件'), { target: { files: [new File(['md'], '笔记.md')] } });
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), { target: { files: [new File(['md'], '笔记.md')] } });
     expect(beforeUnload()).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '上传 1 个文件' }));
 
@@ -430,7 +515,7 @@ describe('材料上传', () => {
   it('逐一跟踪每份已上传材料的预处理阶段', async () => {
     const onUploaded = vi.fn();
     const { rerender } = render(<MaterialUpload onUploaded={onUploaded} />);
-    fireEvent.change(screen.getByLabelText('选择文件'), {
+    fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
       target: { files: [new File(['mp4'], '录像.mp4'), new File(['pdf'], '笔记.pdf')] },
     });
     fireEvent.click(screen.getByRole('button', { name: '上传 2 个文件' }));
@@ -483,6 +568,7 @@ describe('材料上传', () => {
 
     const { unmount } = render(<MaterialUpload />);
     expect(await screen.findByText('未连接')).toBeVisible();
+    await waitFor(() => expect(getIlearnSession).toHaveBeenCalledTimes(1));
     unmount();
 
     vi.mocked(getIlearnSession).mockClear();
@@ -514,14 +600,16 @@ describe('材料上传', () => {
     try {
       const onUploaded = vi.fn();
       render(<MaterialUpload onUploaded={onUploaded} />);
-      fireEvent.change(screen.getByLabelText('选择文件'), {
+      fireEvent.change(screen.getByLabelText('选择课程录像文件'), {
         target: {
           files: [
             new File(['mp4'], '课堂.mp4', { type: 'video/mp4' }),
             new File(['mkv'], '录屏.mkv', { type: 'video/x-matroska' }),
-            new File(['pdf'], '讲义.pdf', { type: 'application/pdf' }),
           ],
         },
+      });
+      fireEvent.change(screen.getByLabelText('选择讲义或课件文件'), {
+        target: { files: [new File(['pdf'], '讲义.pdf', { type: 'application/pdf' })] },
       });
       fireEvent.click(screen.getByRole('button', { name: '上传 3 个文件' }));
 
@@ -542,5 +630,78 @@ describe('材料上传', () => {
         delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
       }
     }
+  });
+
+  it('desktop 模式点击上传课程录像卡片直接选择本机视频并免拷贝导入（支持多选）', async () => {
+    const onUploaded = vi.fn();
+    const pickVideoFile = vi.fn().mockResolvedValue([
+      'C:\\Users\\34321\\Videos\\第一讲.mp4',
+      'C:\\Users\\34321\\Videos\\第二讲.mp4',
+    ]);
+    window.sujistudyDesktop = { pickVideoFile };
+    vi.mocked(importLocalVideoPath).mockImplementation(async (path) => ({
+      id: path.includes('第二讲') ? 902 : 901,
+      title: path.split(/[\\/]/).pop() || '本机视频',
+      materialType: 'VIDEO',
+      status: 'CREATED',
+    }));
+    render(<MaterialUpload deployMode="desktop" onUploaded={onUploaded} />);
+
+    const videoCard = (await screen.findByRole('heading', { name: '上传课程录像' })).closest<HTMLElement>('.upload-card')!;
+    expect(within(videoCard).getByText('免拷贝引用本机视频')).toBeVisible();
+    fireEvent.click(within(videoCard).getByRole('button', { name: '选择本机视频' }));
+
+    await waitFor(() => expect(pickVideoFile).toHaveBeenCalledOnce());
+    await waitFor(() => expect(importLocalVideoPath).toHaveBeenCalledTimes(2));
+    expect(importLocalVideoPath).toHaveBeenCalledWith('C:\\Users\\34321\\Videos\\第一讲.mp4', '');
+    expect(importLocalVideoPath).toHaveBeenCalledWith('C:\\Users\\34321\\Videos\\第二讲.mp4', '');
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('已引用本机视频《第二讲.mp4》')).toBeVisible();
+  });
+
+  it('desktop 模式非视频卡片直接调用原生选择器免拷贝引用本机文档', async () => {
+    const onUploaded = vi.fn();
+    const pickMaterialFiles = vi.fn().mockResolvedValue(['C:\\Users\\34321\\Downloads\\2023期末试卷B.docx']);
+    window.sujistudyDesktop = { pickVideoFile: vi.fn(), pickMaterialFiles };
+    vi.mocked(importLocalFilePath).mockResolvedValue({
+      id: 910,
+      title: '2023期末试卷B.docx',
+      materialType: 'PAST_EXAM',
+      status: 'PROCESSING',
+    });
+    render(<MaterialUpload deployMode="desktop" onUploaded={onUploaded} />);
+
+    const examCard = (await screen.findByRole('heading', { name: '上传试卷 / 小测' })).closest<HTMLElement>('.upload-card')!;
+    fireEvent.click(within(examCard).getByRole('button', { name: '选择本机文件' }));
+
+    await waitFor(() => expect(pickMaterialFiles).toHaveBeenCalledWith('exam'));
+    await waitFor(() => expect(importLocalFilePath).toHaveBeenCalledWith(
+      'C:\\Users\\34321\\Downloads\\2023期末试卷B.docx', 'PAST_EXAM', '',
+    ));
+    expect(await screen.findByText('已引用本机文件《2023期末试卷B.docx》')).toBeVisible();
+    expect(onUploaded).toHaveBeenCalledOnce();
+    expect(within(examCard).getByText('ZIP（含 .md）')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '导入 ZIP 压缩包' })).toBeNull();
+  });
+
+  it('desktop 模式保留学在吉大与直链导入，直接引用本机视频免拷贝导入', async () => {
+    const onUploaded = vi.fn();
+    render(<MaterialUpload deployMode="desktop" onUploaded={onUploaded} />);
+
+    expect(await screen.findByRole('heading', { name: '从学在吉大导入' })).toBeVisible();
+    expect(screen.getByText('通过视频链接直接导入')).toBeVisible();
+    expect(screen.queryByText('引用本机视频路径（免拷贝）')).toBeNull();
+    expect(screen.queryByLabelText('本机视频标题')).toBeNull();
+    expect(screen.queryByLabelText('本机视频路径')).toBeNull();
+  });
+
+  it('desktop 模式上传录像不再展示重复的长篇提示，且不阻断流程', async () => {
+    window.sujistudyDesktop = { pickVideoFile: vi.fn().mockResolvedValue([]) };
+    render(<MaterialUpload deployMode="desktop" />);
+    expect(await screen.findByRole('button', { name: '选择本机视频' })).toBeVisible();
+    expect(screen.queryByText(/通过云端体验转发服务器/)).toBeNull();
+    expect(screen.queryByText(/不限制视频时长与识别页数/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '上传 0 个文件' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: '选择文件' })).not.toHaveLength(0);
   });
 });

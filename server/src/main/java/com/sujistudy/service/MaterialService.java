@@ -8,6 +8,8 @@ import com.sujistudy.entity.UploadSession;
 import com.sujistudy.entity.VideoFrame;
 import com.sujistudy.entity.VideoSegment;
 import com.sujistudy.entity.VideoSummary;
+import com.sujistudy.extract.PageRangeParser;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.QuestionMapper;
@@ -16,7 +18,7 @@ import com.sujistudy.mapper.VideoFrameMapper;
 import com.sujistudy.mapper.VideoSegmentMapper;
 import com.sujistudy.mapper.VideoSummaryMapper;
 import com.sujistudy.model.MaterialType;
-import com.sujistudy.rag.QdrantClient;
+import com.sujistudy.rag.VectorIndexStore;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.storage.StorageProvider;
 import jakarta.annotation.PreDestroy;
@@ -50,9 +52,10 @@ public class MaterialService {
     private final UploadSessionMapper uploadSessionMapper;
     private final VideoSummaryMapper videoSummaryMapper;
     private final StorageProvider storageProvider;
-    private final QdrantClient qdrantClient;
+    private final VectorIndexStore vectorIndexStore;
     @Nullable
     private final ExecutorService cleanupExecutor;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public MaterialService(MaterialMapper materialMapper) {
         this(materialMapper, null, null, null, null, null, null, null, null, null);
@@ -63,16 +66,16 @@ public class MaterialService {
                            QuestionMapper questionMapper, VideoSegmentMapper videoSegmentMapper,
                            VideoFrameMapper videoFrameMapper, UploadSessionMapper uploadSessionMapper,
                            VideoSummaryMapper videoSummaryMapper, @Nullable StorageProvider storageProvider,
-                           @Nullable QdrantClient qdrantClient) {
+                           @Nullable VectorIndexStore vectorIndexStore) {
         this(materialMapper, materialBlockMapper, questionMapper, videoSegmentMapper, videoFrameMapper,
-                uploadSessionMapper, videoSummaryMapper, storageProvider, qdrantClient, createCleanupExecutor());
+                uploadSessionMapper, videoSummaryMapper, storageProvider, vectorIndexStore, createCleanupExecutor());
     }
 
     MaterialService(MaterialMapper materialMapper, MaterialBlockMapper materialBlockMapper,
                     QuestionMapper questionMapper, VideoSegmentMapper videoSegmentMapper,
                     VideoFrameMapper videoFrameMapper, UploadSessionMapper uploadSessionMapper,
                     VideoSummaryMapper videoSummaryMapper, @Nullable StorageProvider storageProvider,
-                    @Nullable QdrantClient qdrantClient, @Nullable ExecutorService cleanupExecutor) {
+                    @Nullable VectorIndexStore vectorIndexStore, @Nullable ExecutorService cleanupExecutor) {
         this.materialMapper = materialMapper;
         this.materialBlockMapper = materialBlockMapper;
         this.questionMapper = questionMapper;
@@ -81,7 +84,7 @@ public class MaterialService {
         this.uploadSessionMapper = uploadSessionMapper;
         this.videoSummaryMapper = videoSummaryMapper;
         this.storageProvider = storageProvider;
-        this.qdrantClient = qdrantClient;
+        this.vectorIndexStore = vectorIndexStore;
         this.cleanupExecutor = cleanupExecutor;
     }
 
@@ -107,6 +110,13 @@ public class MaterialService {
         }
     }
 
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
+    }
+
     @Transactional
     public Material create(String type, String title) {
         return create(type, title, null);
@@ -114,6 +124,11 @@ public class MaterialService {
 
     @Transactional
     public Material create(String type, String title, Long userId) {
+        return create(type, title, userId, null);
+    }
+
+    @Transactional
+    public Material create(String type, String title, Long userId, String ocrPagesSpec) {
         if (type == null || type.isBlank()) {
             throw new IllegalArgumentException("材料类型不能为空");
         }
@@ -131,12 +146,14 @@ public class MaterialService {
         if (title.codePointCount(0, title.length()) > 200) {
             throw new IllegalArgumentException("标题不能超过 200 个字符");
         }
+        String normalizedSpec = PageRangeParser.normalizeAndValidateSyntax(ocrPagesSpec);
 
         Material material = new Material();
         material.setUserId(userId);
         material.setMaterialType(materialType);
         material.setTitle(title);
         material.setStatus("CREATED");
+        material.setOcrPagesSpec(normalizedSpec);
         materialMapper.insert(material);
         return materialMapper.selectById(material.getId());
     }
@@ -169,13 +186,30 @@ public class MaterialService {
         requireOwned(id, userId);
 
         // 上传合并先锁会话，再更新材料。按相同顺序获取锁，再读取当前对象键。
-        List<String> uploadIds = uploadSessionMapper.selectList(Wrappers.<UploadSession>lambdaQuery()
-                        .select(UploadSession::getUploadId)
-                        .eq(UploadSession::getMaterialId, id).last("FOR UPDATE"))
-                .stream().map(UploadSession::getUploadId)
+        var uploadQuery = Wrappers.<UploadSession>lambdaQuery()
+                .select(UploadSession::getUploadId)
+                .eq(UploadSession::getMaterialId, id);
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            uploadQuery.last("FOR UPDATE");
+        }
+        List<UploadSession> uploadSessions = uploadSessionMapper.selectList(uploadQuery);
+        if (!localRowLockManager.supportsSelectForUpdate()) {
+            for (UploadSession uploadSession : uploadSessions) {
+                if (uploadSession != null && uploadSession.getUploadId() != null) {
+                    localRowLockManager.lockRow("upload_session", uploadSession.getUploadId());
+                }
+            }
+        }
+        List<String> uploadIds = uploadSessions.stream().map(UploadSession::getUploadId)
                 .filter(uploadId -> uploadId != null && !uploadId.isBlank()).toList();
-        Material material = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
-                .eq(Material::getId, id).eq(Material::getUserId, userId).last("FOR UPDATE"));
+        var materialQuery = Wrappers.<Material>lambdaQuery()
+                .eq(Material::getId, id).eq(Material::getUserId, userId);
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            materialQuery.last("FOR UPDATE");
+        } else {
+            localRowLockManager.lockRow("material", id);
+        }
+        Material material = materialMapper.selectOne(materialQuery);
         if (material == null) {
             throw new MaterialNotFoundException("材料不存在");
         }
@@ -232,8 +266,8 @@ public class MaterialService {
                 attemptCleanup(id, "MinIO 前缀 " + uploadPrefix, () -> storageProvider.deleteByPrefix(uploadPrefix));
             }
         }
-        if (qdrantClient != null) {
-            attemptCleanup(id, "Qdrant 向量", () -> qdrantClient.deleteByMaterial(id));
+        if (vectorIndexStore != null) {
+            attemptCleanup(id, "向量索引", () -> vectorIndexStore.deleteByMaterial(id));
         }
     }
 

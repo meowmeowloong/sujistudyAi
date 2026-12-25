@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { MouseEvent } from 'react';
-import { ApiError, getSessionKey, getSetupStatus, getToken, me, setToken, subscribeToToken } from './api';
+import {
+  ApiError, ensureDesktopSession, getSessionKey, getSetupStatus, getToken, me, setToken, subscribeToToken,
+} from './api';
 import type { SetupStatus, UserProfile } from './api';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
@@ -94,9 +96,11 @@ function SignedOut({ deployMode, icpNumber, notice, onClearNotice }: {
 
 function Session({
   token,
+  deployMode,
   onAccountDisabled,
 }: {
   token: string;
+  deployMode?: SetupStatus['deployMode'];
   onAccountDisabled: (message: string) => void;
 }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -121,7 +125,7 @@ function Session({
   if (profile) return <Suspense fallback={<main className="session-state">
     <Brand /><Skeleton label="正在加载工作区…" />
   </main>}>
-    <Workspace profile={profile} token={token} />
+    <Workspace profile={profile} token={token} deployMode={deployMode} />
   </Suspense>;
 
   return <main className="session-state">
@@ -142,6 +146,8 @@ export default function App() {
   const token = useSyncExternalStore(subscribeToToken, getToken);
   const [setupState, setSetupState] = useState<SetupState>({ phase: 'checking' });
   const [authNotice, setAuthNotice] = useState('');
+  const [desktopSessionError, setDesktopSessionError] = useState('');
+  const [desktopSessionAttempt, setDesktopSessionAttempt] = useState(0);
 
   useEffect(() => {
     if (setupState.phase !== 'checking') return;
@@ -159,6 +165,25 @@ export default function App() {
     return () => controller.abort();
   }, [setupState.phase]);
 
+  const needsDesktopSession = setupState.phase === 'ready' && setupState.deployMode === 'desktop' && !token;
+
+  useEffect(() => {
+    if (!needsDesktopSession) {
+      setDesktopSessionError('');
+      return;
+    }
+    let active = true;
+    setDesktopSessionError('');
+    void ensureDesktopSession().then((result) => {
+      if (!active) return;
+      setToken(result.token, result.previewToken);
+    }).catch((cause: unknown) => {
+      if (!active) return;
+      setDesktopSessionError(errorMessage(cause) || '建立桌面端本机会话失败，请重试。');
+    });
+    return () => { active = false; };
+  }, [needsDesktopSession, desktopSessionAttempt]);
+
   const handleAccountDisabled = useCallback((message: string) => {
     setAuthNotice(message);
     setToken(null);
@@ -175,13 +200,33 @@ export default function App() {
     </ToastProvider>;
   }
 
+  if (needsDesktopSession) {
+    return <ToastProvider key="desktop-session">
+      <main className="session-state desktop-session-state">
+        <Brand />
+        <div className="panel glass desktop-session-card" aria-busy={!desktopSessionError}>
+          {desktopSessionError ? <>
+            <p className="error" role="alert">{desktopSessionError}</p>
+            <div className="account-actions">
+              <button type="button" className="primary" onClick={() => {
+                setDesktopSessionError('');
+                setDesktopSessionAttempt((value) => value + 1);
+              }}>重试</button>
+            </div>
+          </> : <p role="status">正在建立桌面端本机会话…</p>}
+        </div>
+      </main>
+    </ToastProvider>;
+  }
+
   if (setupState.phase === 'needed') {
     return <ToastProvider key="setup-wizard">
       <SetupWizard
         initialStatus={setupState.status}
-        onCompleted={({ config }) => {
+        onCompleted={(result) => {
           setAuthNotice('');
-          setSetupState({ phase: 'ready', deployMode: config.deployMode, icpNumber: setupState.status.icpNumber });
+          const deployMode = 'config' in result ? result.config.deployMode : result.deployMode;
+          setSetupState({ phase: 'ready', deployMode, icpNumber: setupState.status.icpNumber });
         }}
         onAlreadyInitialized={() => setSetupState({ phase: 'checking' })}
       />
@@ -190,7 +235,7 @@ export default function App() {
 
   return <ToastProvider key={getSessionKey()}>
     {token
-      ? <Session token={token} onAccountDisabled={handleAccountDisabled} />
+      ? <Session token={token} deployMode={setupState.deployMode} onAccountDisabled={handleAccountDisabled} />
       : <SignedOut deployMode={setupState.deployMode} icpNumber={setupState.icpNumber} notice={authNotice}
           onClearNotice={() => setAuthNotice('')} />}
   </ToastProvider>;

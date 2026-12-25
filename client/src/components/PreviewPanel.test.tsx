@@ -46,6 +46,23 @@ afterEach(() => {
 });
 
 describe('出处预览', () => {
+  it('未选择预览内容时渲染原文对照空态且不抢焦点', () => {
+    const active = document.createElement('button');
+    document.body.append(active);
+    active.focus();
+    try {
+      render(<PreviewPanel selection={null} onClose={vi.fn()} onOpenSummary={vi.fn()} />);
+      const panel = screen.getByRole('complementary', { name: '原文对照' });
+      expect(panel).toBeVisible();
+      expect(panel).toHaveTextContent('已开启三栏对照阅读。点击左侧讲义中的证据胶囊、老师课堂叮嘱或历年原题，即可在此并排对照原文、课件与录像。');
+      expect(within(panel).getByRole('button', { name: '关闭预览' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: '原文对照' })).not.toHaveFocus();
+      expect(active).toHaveFocus();
+    } finally {
+      active.remove();
+    }
+  });
+
   it('打开时聚焦面板标题，按材料实际页数翻页，退出原图后回到缩略图', async () => {
     vi.mocked(getMaterial).mockResolvedValue({ id: 3, title: '网络课件', materialType: 'SLIDE', pageCount: 3 });
     const onClose = vi.fn();

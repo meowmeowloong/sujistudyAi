@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.sujistudy.controller.LlmConfigController.SaveRequest;
 import com.sujistudy.entity.SystemSettings;
 import com.sujistudy.entity.User;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.llm.LlmConfigService;
 import com.sujistudy.llm.ModelCapability;
 import com.sujistudy.mapper.SystemSettingsMapper;
@@ -41,6 +42,7 @@ public class SetupController {
     private final AuthConfigService authConfig;
     private final LlmConfigService llmConfigs;
     private final String icpNumber;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public SetupController(SystemSettingsMapper settingsMapper,
                            UserMapper users,
@@ -66,6 +68,13 @@ public class SetupController {
         this.authConfig = authConfig;
         this.llmConfigs = llmConfigs;
         this.icpNumber = icpNumber == null ? "" : icpNumber.strip();
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
     }
 
     @GetMapping("/status")
@@ -116,7 +125,13 @@ public class SetupController {
         }
 
         settingsMapper.ensureRow();
-        SystemSettings locked = settingsMapper.lockRow();
+        SystemSettings locked;
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            locked = settingsMapper.lockRow();
+        } else {
+            localRowLockManager.lockRow("system_settings", 1);
+            locked = settingsMapper.find();
+        }
         if ((locked != null && locked.isInitialized()) || users.selectCount(null) > 0) {
             throw new AlreadyInitializedException("系统已完成初始化");
         }

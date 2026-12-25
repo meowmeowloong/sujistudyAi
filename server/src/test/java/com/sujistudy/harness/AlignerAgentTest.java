@@ -157,6 +157,43 @@ class AlignerAgentTest {
         assertEquals(List.of(relevant), result.get(0).path("evidence").findValuesAsText("snippet"));
     }
 
+    @Test
+    void alignsEvidenceBeyondLegacy120CapAndMoreThan40Questions() throws Exception {
+        List<Map<String, String>> evidence = new ArrayList<>();
+        for (int i = 0; i < 150; i++) {
+            evidence.add(Map.of("evType", "VIDEO_ASR", "snippet", "前置视频一号片段内容编号" + i,
+                    "materialId", "1", "locatorJson", "{\"materialId\":1,\"startMs\":" + (i * 1000) + ",\"endMs\":" + (i * 1000 + 500) + "}"));
+        }
+        evidence.add(Map.of("evType", "VIDEO_ASR", "snippet", "第五视频后半段讲解了红黑树旋转平衡调整原则。",
+                "materialId", "5", "locatorJson", "{\"materialId\":5,\"startMs\":3000000,\"endMs\":3020000}"));
+        for (int q = 1; q <= 45; q++) {
+            evidence.add(Map.of("evType", "PAST_EXAM",
+                    "snippet", "历年真题第" + q + "题考查常规概念定义。",
+                    "materialId", "9", "locatorJson", "{\"materialId\":9,\"question\":\"" + q + "\"}"));
+        }
+        evidence.add(Map.of("evType", "PAST_EXAM",
+                "snippet", "真题第四十六题专门考查迪杰斯特拉最短路径松弛条件。",
+                "materialId", "9", "locatorJson", "{\"materialId\":9,\"question\":\"46\"}"));
+
+        when(llmSupport.completeJson(anyString())).thenReturn(objectMapper.readTree("""
+                {"alignments":[
+                    {"index":0,"evidenceIndexes":[150]},
+                    {"index":1,"evidenceIndexes":[196]}
+                ]}
+                """));
+        HarnessContext ctx = new HarnessContext("run-large", List.of(1L, 5L, 9L), false);
+        ctx.putState("outline", List.of(point("红黑树旋转平衡"), point("迪杰斯特拉最短路径")));
+        ctx.putState("evidence", evidence);
+
+        JsonNode result = objectMapper.readTree(new AlignerAgent(llmSupport).execute(ctx));
+
+        assertEquals(2, result.size());
+        assertEquals("5", result.get(0).path("evidence").get(0).path("materialId").asText());
+        assertEquals("9", result.get(1).path("evidence").get(0).path("materialId").asText());
+        assertTrue(result.get(0).path("evidence").get(0).path("snippet").asText().contains("红黑树旋转平衡"));
+        assertTrue(result.get(1).path("evidence").get(0).path("snippet").asText().contains("迪杰斯特拉最短路径"));
+    }
+
     private static List<Integer> candidateIndexes(String point, List<Map<String, String>> evidence) {
         return AlignerAgent.retrieve(point, evidence, AlignerAgent.questionIndexes(evidence)).stream()
                 .map(AlignerAgent.Candidate::index).toList();

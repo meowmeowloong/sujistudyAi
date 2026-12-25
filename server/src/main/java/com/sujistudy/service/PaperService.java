@@ -14,6 +14,7 @@ import com.sujistudy.entity.PackEvidence;
 import com.sujistudy.entity.PackPoint;
 import com.sujistudy.entity.Question;
 import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.HarnessRunMapper;
 import com.sujistudy.mapper.MockPaperMapper;
 import com.sujistudy.mapper.MockQuestionMapper;
@@ -23,14 +24,18 @@ import com.sujistudy.mapper.PackPointMapper;
 import com.sujistudy.mapper.QuestionMapper;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -42,6 +47,8 @@ public class PaperService {
     public static final int MAX_QUESTION_COUNT = 20;
     private static final String ANSWER = "ANSWER";
     private static final String BLANK = "BLANK";
+    private static final Set<String> CHOICE_QUESTION_TYPES = Set.of(
+            "单选", "多选", "CHOICE", "SINGLE", "MULTIPLE");
 
     private final PackMapper packMapper;
     private final PackPointMapper packPointMapper;
@@ -52,6 +59,8 @@ public class PaperService {
     private final MockQuestionMapper mockQuestionMapper;
     private final LlmSupport llmSupport;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
+    private SamplePackService samplePackService;
 
     public PaperService(PackMapper packMapper, PackPointMapper packPointMapper, PackEvidenceMapper packEvidenceMapper,
                         HarnessRunMapper harnessRunMapper, QuestionMapper questionMapper,
@@ -65,6 +74,18 @@ public class PaperService {
         this.mockPaperMapper = mockPaperMapper;
         this.mockQuestionMapper = mockQuestionMapper;
         this.llmSupport = llmSupport;
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setSamplePackService(SamplePackService samplePackService) {
+        this.samplePackService = samplePackService;
     }
 
     @Transactional
@@ -110,19 +131,29 @@ public class PaperService {
         String target = questionCount == null
                 ? "目标为 " + DEFAULT_QUESTION_COUNT + " 道，题量服从出题范围"
                 : "在给定范围内恰好生成 " + questionCount + " 道题";
-        Map<Long, PackEvidence> firstEvidence = firstEvidenceByPoint(points);
+        List<PackPoint> promptPoints = orderPointsForPrompt(points);
+        Map<Long, PackEvidence> firstEvidence = firstEvidenceByPoint(promptPoints);
         Map<String, Map<String, String>> sourcesByPointName = new LinkedHashMap<>();
         StringBuilder pointText = new StringBuilder();
-        for (PackPoint point : points) {
+        boolean hasHeat = false;
+        for (PackPoint point : promptPoints) {
             String pointName = point.getPointName();
             sourcesByPointName.putIfAbsent(pointName.strip(), questionSource(pointName, firstEvidence.get(point.getId())));
-            pointText.append("- ").append(pointName).append('\n');
+            pointText.append("- ").append(pointName);
+            if (heatOf(point) > 0) {
+                hasHeat = true;
+                pointText.append(' ').append(examFrequencyLabel(point));
+            }
+            pointText.append('\n');
         }
+        String heatGuidance = hasHeat
+                ? "考点后标注了历年真题频次与热度，高热度考点已排在前面，请将其作为优先覆盖参考。\n"
+                : "";
         String prompt = """
                 请根据复习包生成模拟题，%s，禁止编造材料外的考点。
                 参考题库题型频次安排题型。答案和解题步骤按教材符号与步骤组织。
                 答案和步骤仅放入 answer 和 steps 字段，留白版不得出现答案或步骤。
-                %s
+                %s%s
                 题库题型频次：%s
                 考点：
                 %s
@@ -130,7 +161,7 @@ public class PaperService {
                 每题包含 type、pointName、stem、options、answer、steps。
                 pointName 必须与上面给定的一个考点名逐字一致。
                 options 为字符串数组，无选项时填 null。
-                """.formatted(target, scope, writeJson(frequencies), pointText);
+                """.formatted(target, scope, heatGuidance, writeJson(frequencies), pointText);
         progress.update(Stage.GENERATING, 25);
         JsonNode generated = llmSupport.completeJson(prompt);
         progress.update(Stage.GENERATING, 85);
@@ -143,16 +174,221 @@ public class PaperService {
         }
         progress.update(Stage.SAVING, 92);
         // 同一运行的两份卷连续写入，避免并发生成时交错。
-        HarnessRun run = harnessRunMapper.selectOne(Wrappers.<HarnessRun>lambdaQuery()
+        var runQuery = Wrappers.<HarnessRun>lambdaQuery()
                 .select(HarnessRun::getId)
-                .eq(HarnessRun::getRunId, runId)
-                .last("FOR UPDATE"));
+                .eq(HarnessRun::getRunId, runId);
+        if (localRowLockManager.supportsSelectForUpdate()) {
+            runQuery.last("FOR UPDATE");
+        } else {
+            localRowLockManager.lockRow("harness_run", runId);
+        }
+        HarnessRun run = harnessRunMapper.selectOne(runQuery);
         if (run == null) {
             throw new MaterialNotFoundException("运行不存在");
         }
         PaperView answer = insertPaper(runId, storedDescription, ANSWER, questions);
         PaperView blank = insertPaper(runId, storedDescription, BLANK, withoutAnswers(questions));
         return new PaperPair(answer, blank);
+    }
+
+    public VariantQuestionView generateVariant(String runId, Long paperId, Integer questionNo,
+                                               List<String> avoidStems) {
+        if (paperId == null || paperId <= 0) {
+            throw new IllegalArgumentException("请提供有效的模拟卷编号");
+        }
+        if (questionNo == null || questionNo <= 0) {
+            throw new IllegalArgumentException("请提供有效的题号");
+        }
+        MockPaper target = mockPaperMapper.selectById(paperId);
+        if (target == null || runId == null || !runId.equals(target.getRunId())) {
+            throw new MaterialNotFoundException("模拟卷不存在");
+        }
+        PaperView targetPaper = toView(target);
+        PaperView answerPaper = ANSWER.equals(target.getVariant())
+                ? targetPaper : answerForBlank(runId, targetPaper);
+        QuestionView original = answerPaper.questions().stream()
+                .filter(question -> Objects.equals(question.questionNo(), questionNo))
+                .findFirst()
+                .orElseThrow(() -> new MaterialNotFoundException("题目不存在"));
+        String pointName = original.source() == null ? null : original.source().get("pointName");
+        Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery().eq(Pack::getRunId, runId));
+        PackPoint point = null;
+        if (pack != null && pointName != null && !pointName.isBlank()) {
+            List<PackPoint> points = packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
+                    .eq(PackPoint::getPackId, pack.getId())
+                    .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
+            if (points != null) {
+                String wantedPointName = pointName.strip();
+                point = points.stream()
+                        .filter(candidate -> candidate != null && candidate.getPointName() != null
+                                && candidate.getPointName().strip().equals(wantedPointName))
+                        .findFirst()
+                        .orElse(null);
+            }
+        }
+        List<PackEvidence> evidences = List.of();
+        if (point != null) {
+            List<PackEvidence> snippets = packEvidenceMapper.selectList(Wrappers.<PackEvidence>lambdaQuery()
+                    .eq(PackEvidence::getPointId, point.getId())
+                    .orderByAsc(PackEvidence::getId));
+            if (snippets != null) {
+                evidences = snippets.stream()
+                        .filter(evidence -> evidence != null && evidence.getSnippet() != null
+                                && !evidence.getSnippet().isBlank())
+                        .limit(2)
+                        .toList();
+            }
+        }
+        List<String> recentStems = avoidStems == null ? List.of() : avoidStems.stream()
+                .filter(Objects::nonNull)
+                .map(String::strip)
+                .filter(stem -> !stem.isEmpty())
+                .limit(5)
+                .toList();
+        if (samplePackService != null && SamplePackService.isSampleRun(runId)) {
+            return samplePackService.sampleVariant(runId, paperId, questionNo, original, recentStems);
+        }
+        JsonNode generated = llmSupport.completeJson(buildVariantPrompt(original, point, evidences, recentStems));
+        String questionType = generated.path("questionType").asText("").strip();
+        if (questionType.isEmpty()) {
+            questionType = original.questionType() == null ? "简答" : original.questionType().strip();
+        }
+        String stem = generated.path("stem").asText("").strip();
+        String answer = generated.path("answer").asText("").strip();
+        if (stem.isEmpty() || answer.isEmpty()) {
+            throw new IllegalStateException("变式题生成结果不完整，请重试");
+        }
+        List<String> options = variantOptions(generated.path("options"));
+        if (isChoiceQuestionType(questionType) && (options == null || options.size() < 2)) {
+            throw new IllegalStateException("变式题生成结果不完整，请重试");
+        }
+        String steps = blankToNull(generated.path("steps").asText(null));
+        return new VariantQuestionView(questionNo, questionType, stem, options, answer, steps, original.source());
+    }
+
+    private String buildVariantPrompt(QuestionView original, PackPoint point, List<PackEvidence> evidences,
+                                      List<String> recentStems) {
+        StringBuilder context = new StringBuilder();
+        String pointName = original.source() == null ? null : original.source().get("pointName");
+        if (pointName != null && !pointName.isBlank()) {
+            context.append("核心考点：").append(pointName.strip()).append('\n');
+        }
+        if (point != null && point.getConclusion() != null && !point.getConclusion().isBlank()) {
+            context.append("考点结论：").append(point.getConclusion().strip()).append('\n');
+        }
+        if (!evidences.isEmpty()) {
+            context.append("事实依据：\n");
+            for (PackEvidence evidence : evidences) {
+                context.append("- ").append(evidence.getSnippet().strip()).append('\n');
+            }
+        }
+        StringBuilder avoid = new StringBuilder();
+        if (recentStems.isEmpty()) {
+            avoid.append("无\n");
+        } else {
+            for (String stem : recentStems) {
+                avoid.append("- ").append(stem).append('\n');
+            }
+        }
+        return """
+                请基于原题生成 1 道变式题，考查同一核心知识点，并更换题干情境、数字或选项表述。
+                不得直接重复原题题干，也要避开下面列出的近期题干。
+                原题题型：%s
+                原题题干：%s
+                原题选项：%s
+                原题答案：%s
+                原题解析：%s
+                %s近期题干（避免重复）：
+                %s仅返回 JSON 对象 {"questionType":"...","stem":"...","options":[...]或null,"answer":"...","steps":"..."}。
+                """.formatted(
+                Objects.toString(original.questionType(), "简答"),
+                Objects.toString(original.stem(), ""),
+                original.options() == null ? "无" : writeJson(original.options()),
+                Objects.toString(original.answer(), ""),
+                Objects.toString(original.steps(), ""),
+                context,
+                avoid);
+    }
+
+    private static List<String> variantOptions(JsonNode optionEntries) {
+        if (optionEntries == null || !optionEntries.isArray() || optionEntries.isEmpty()) {
+            return null;
+        }
+        List<String> options = new ArrayList<>();
+        for (JsonNode entry : optionEntries) {
+            if (entry == null || entry.isNull()) {
+                continue;
+            }
+            String value = entry.isTextual() ? entry.textValue() : entry.toString();
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            options.add(value.strip());
+        }
+        return options.isEmpty() ? null : options;
+    }
+
+    private static boolean isChoiceQuestionType(String questionType) {
+        if (questionType == null) {
+            return false;
+        }
+        String stripped = questionType.strip();
+        return CHOICE_QUESTION_TYPES.contains(stripped)
+                || CHOICE_QUESTION_TYPES.contains(stripped.toUpperCase(Locale.ROOT));
+    }
+
+    private static double heatOf(PackPoint point) {
+        Double heat = point == null ? null : point.getExamHeatScore();
+        return heat == null ? 0.0 : heat;
+    }
+
+    private static List<PackPoint> orderPointsForPrompt(List<PackPoint> points) {
+        List<PackPoint> ordered = new ArrayList<>(points);
+        ordered.sort(Comparator.comparingDouble(PaperService::heatOf).reversed());
+        return ordered;
+    }
+
+    private String examFrequencyLabel(PackPoint point) {
+        StringBuilder label = new StringBuilder();
+        label.append("[考频：真题 ")
+                .append(point.getPastExamHits() == null ? 0 : point.getPastExamHits())
+                .append(" 份，题库 ")
+                .append(point.getExamPaperHits() == null ? 0 : point.getExamPaperHits())
+                .append(" 份，命中 ")
+                .append(point.getTotalQuestionHits() == null ? 0 : point.getTotalQuestionHits())
+                .append(" 题，热度 ")
+                .append(formatHeat(heatOf(point)));
+        String years = readableYears(point.getExamYearsJson());
+        if (!years.isEmpty()) {
+            label.append("，年份 ").append(years);
+        }
+        label.append(']');
+        return label.toString();
+    }
+
+    private static String formatHeat(double heat) {
+        return BigDecimal.valueOf(heat).stripTrailingZeros().toPlainString();
+    }
+
+    private String readableYears(String examYearsJson) {
+        if (examYearsJson == null || examYearsJson.isBlank()) {
+            return "";
+        }
+        try {
+            JsonNode node = objectMapper.readTree(examYearsJson);
+            if (node != null && node.isArray()) {
+                List<String> values = new ArrayList<>();
+                for (JsonNode entry : node) {
+                    if (entry.isTextual() && !entry.textValue().isBlank()) {
+                        values.add(entry.textValue());
+                    }
+                }
+                return String.join("、", values);
+            }
+        } catch (JsonProcessingException ignored) {
+            return examYearsJson.strip();
+        }
+        return examYearsJson.strip();
     }
 
     private List<PackPoint> selectPoints(List<PackPoint> points, String description, boolean requireMatch) {
@@ -451,4 +687,8 @@ public class PaperService {
 
     public record QuestionView(Integer questionNo, String questionType, String stem, List<String> options,
                                String answer, String steps, Map<String, String> source) {}
+
+    public record VariantQuestionView(Integer variantOfQuestionNo, String questionType, String stem,
+                                      List<String> options, String answer, String steps,
+                                      Map<String, String> source) {}
 }

@@ -100,6 +100,37 @@ class PackCacheTest {
         assertThat(cache.get(RUN_ID)).isNull();
     }
 
+    @Test
+    void deserializesLegacyCachedPackViewWithoutEmphasesField() {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(KEY)).thenReturn("""
+                {"pack":{"id":100,"runId":"run-1"},"points":[],"quickRefs":[],"contrasts":[],"supplements":[]}
+                """);
+
+        var cached = cache.get(RUN_ID);
+
+        assertThat(cached).isNotNull();
+        assertThat(cached.pack().getRunId()).isEqualTo("run-1");
+        assertThat(cached.emphases()).isEmpty();
+        assertThat(cached.pointQuestions()).isEmpty();
+    }
+
+    @Test
+    void deserializesLegacyCachedPackViewWithoutPointQuestionsField() {
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(KEY)).thenReturn("""
+                {"pack":{"id":100,"runId":"run-1"},"points":[],"quickRefs":[],"contrasts":[],
+                 "supplements":[],"emphases":[]}
+                """);
+
+        var cached = cache.get(RUN_ID);
+
+        assertThat(cached).isNotNull();
+        assertThat(cached.pack().getRunId()).isEqualTo("run-1");
+        assertThat(cached.emphases()).isEmpty();
+        assertThat(cached.pointQuestions()).isEmpty();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void invalidatesOnlyAfterSuccessfulCommit(boolean committed) {

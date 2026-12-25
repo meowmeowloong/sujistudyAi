@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.util.FileSystemUtils;
 
@@ -54,14 +55,16 @@ public class MaterialPreprocessService {
     private final VideoTranscriptionService transcriptionService;
     private final FrameOcrService frameOcrService;
     private final VideoSummaryService summaryService;
-    private final PreprocessProducer producer;
+    private TaskQueueGateway taskQueueGateway;
     private final MaterialIndexService materialIndexService;
     private final int maxAttempts;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String ffmpeg;
     private final String ffprobe;
+    private FfmpegBinaryResolver binaryResolver;
     private ArchiveImportService archiveImportService;
     private PdfPageRenderService pdfPageRenderService;
+    private VideoEmphasisService videoEmphasisService;
 
     public MaterialPreprocessService(MaterialMapper materialMapper, StorageProvider storageProvider,
                                      ExtractionService extractionService,
@@ -78,7 +81,7 @@ public class MaterialPreprocessService {
                                      ExtractionService extractionService,
                                      QuestionExtractionService questionExtractionService,
                                      VideoTranscriptionService transcriptionService, FrameOcrService frameOcrService,
-                                     VideoSummaryService summaryService, PreprocessProducer producer,
+                                     VideoSummaryService summaryService, @Nullable PreprocessProducer producer,
                                      MaterialIndexService materialIndexService,
                                      @Value("${spring.rabbitmq.listener.simple.retry.max-attempts:3}") int maxAttempts,
                                      @Value("${SUJISTUDY_FFMPEG_PATH:ffmpeg}") String ffmpeg,
@@ -90,7 +93,7 @@ public class MaterialPreprocessService {
         this.transcriptionService = transcriptionService;
         this.frameOcrService = frameOcrService;
         this.summaryService = summaryService;
-        this.producer = producer;
+        this.taskQueueGateway = producer == null ? null : TaskQueueGateway.preprocessOnly(producer);
         this.materialIndexService = materialIndexService;
         this.maxAttempts = maxAttempts;
         this.ffmpeg = ffmpeg;
@@ -107,6 +110,27 @@ public class MaterialPreprocessService {
         this.pdfPageRenderService = pdfPageRenderService;
     }
 
+    @Autowired(required = false)
+    void setVideoEmphasisService(VideoEmphasisService videoEmphasisService) {
+        this.videoEmphasisService = videoEmphasisService;
+    }
+
+    @Autowired(required = false)
+    public void setTaskQueueGateway(TaskQueueGateway taskQueueGateway) {
+        if (taskQueueGateway != null) {
+            this.taskQueueGateway = taskQueueGateway;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setFfmpegBinaryResolver(FfmpegBinaryResolver binaryResolver) {
+        this.binaryResolver = binaryResolver;
+    }
+
+    public int maxAttempts() {
+        return maxAttempts;
+    }
+
     public void requeue(Long materialId) {
         int updated = materialMapper.update(null, Wrappers.<Material>lambdaUpdate()
                 .eq(Material::getId, materialId)
@@ -119,11 +143,41 @@ public class MaterialPreprocessService {
             return;
         }
         try {
-            producer.publish(new PreprocessMessage(materialId));
+            if (taskQueueGateway == null) {
+                throw new IllegalStateException("预处理任务队列未初始化");
+            }
+            taskQueueGateway.enqueuePreprocess(materialId);
         } catch (RuntimeException exception) {
             LOGGER.error("材料 {} 预处理入队失败", materialId, exception);
             materialMapper.update(null, enqueueFailureUpdate(materialId));
         }
+    }
+
+    public void refreshAfterOcr(Long materialId) {
+        if (materialId == null || materialId <= 0) {
+            return;
+        }
+        Material material = materialMapper.selectById(materialId);
+        if (material == null) {
+            return;
+        }
+        MaterialType type = material.getMaterialType();
+        if (type == MaterialType.PAST_EXAM || type == MaterialType.QUIZ || type == MaterialType.ASSIGNMENT) {
+            questionExtractionService.extract(materialId);
+        } else if (type == MaterialType.LECTURE_PDF || type == MaterialType.SLIDE) {
+            questionExtractionService.extractExamplesFromBlocks(material);
+        }
+        if (materialIndexService != null) {
+            try {
+                materialIndexService.indexMaterial(materialId);
+            } catch (RuntimeException exception) {
+                LOGGER.warn("材料 {} OCR 后向量索引刷新失败，待重建", materialId, exception);
+            }
+        }
+    }
+
+    public void refreshAfterOcrPages(Long materialId) {
+        refreshAfterOcr(materialId);
     }
 
     public void process(Long materialId) {
@@ -216,6 +270,18 @@ public class MaterialPreprocessService {
         if (materialMapper.update(null, updateCurrentMaterial(material)
                 .set(Material::getPreprocessStage, STAGE_SUMMARY)) == 1) {
             summaryService.generate(material.getId());
+            generateEmphasis(material.getId());
+        }
+    }
+
+    private void generateEmphasis(Long materialId) {
+        if (videoEmphasisService == null) {
+            return;
+        }
+        try {
+            videoEmphasisService.generate(materialId);
+        } catch (RuntimeException exception) {
+            LOGGER.warn("材料 {} 的课堂重点提炼失败", materialId, exception);
         }
     }
 
@@ -237,7 +303,8 @@ public class MaterialPreprocessService {
             }
 
             Path output = workDir.resolve("output.mp4");
-            List<String> command = new ArrayList<>(List.of(ffmpeg, "-y", "-nostdin", "-v", "error", "-i", input.toString(),
+            List<String> command = new ArrayList<>(List.of(ffmpegCommand(), "-y", "-nostdin", "-v", "error", "-i",
+                    input.toString(),
                     "-c:v", "libx264", "-pix_fmt", "yuv420p"));
             command.addAll(probe.hasAudio() ? List.of("-c:a", "aac") : List.of("-an"));
             command.addAll(List.of("-movflags", "+faststart", output.toString()));
@@ -260,7 +327,7 @@ public class MaterialPreprocessService {
     }
 
     private VideoProbe probe(Path input) {
-        String output = run(List.of(ffprobe, "-v", "error", "-show_entries",
+        String output = run(List.of(ffprobeCommand(), "-v", "error", "-show_entries",
                 "stream=codec_type,codec_name:format=format_name", "-of", "json", input.toString()));
         JsonNode root;
         try {
@@ -288,6 +355,14 @@ public class MaterialPreprocessService {
         }
         Set<String> formatNames = Set.of(root.path("format").path("format_name").asText().split(","));
         return new VideoProbe(formatNames.contains("mp4"), hasVideo && h264, audioCompatible, hasAudio);
+    }
+
+    private String ffmpegCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfmpeg() : ffmpeg;
+    }
+
+    private String ffprobeCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfprobe() : ffprobe;
     }
 
     private void markProcessing(Material material, int attempt) {

@@ -120,6 +120,15 @@ public class AssistantController {
         assistant.deleteSession(runId, UserContext.require(), sessionId);
     }
 
+    @PostMapping({RUN_ASSISTANT + "/sessions/{sessionId}/branch", ASSISTANT + "/sessions/{sessionId}/branch"})
+    @ResponseStatus(HttpStatus.CREATED)
+    public AssistantSessionDetail branchSession(@PathVariable(value = "runId", required = false) String runId,
+                                                @PathVariable("sessionId") UUID sessionId,
+                                                @RequestBody BranchSessionRequest request) {
+        return assistant.branchSession(runId, UserContext.require(), sessionId,
+                request == null ? null : request.messageId());
+    }
+
     @InitBinder("sessionId")
     public void bindSessionId(WebDataBinder binder) {
         binder.registerCustomEditor(UUID.class, new PropertyEditorSupport() {
@@ -267,5 +276,8 @@ public class AssistantController {
     }
 
     public record CreateSessionRequest(String runId) {
+    }
+
+    public record BranchSessionRequest(Long messageId) {
     }
 }

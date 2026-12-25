@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Circle, CircleCheck, CircleX, ClipboardPlus, PenLine, Send } from 'lucide-react';
-import { ApiError, getAttemptDiagnosis, getDiagnosis, getPaperGeneration, getPaperPair, getPapers, startPaperGeneration, submitAttempt } from '../api';
-import type { Diagnosis, DiagnosisQuestion, MockQuestion, PaperJobView, PaperPair } from '../api';
+import { ApiError, generateQuestionVariant, getAttemptDiagnosis, getDiagnosis, getPaperGeneration, getPaperPair, getPapers, startPaperGeneration, submitAttempt } from '../api';
+import type { Diagnosis, DiagnosisQuestion, MockQuestion, PaperJobView, PaperPair, VariantQuestionView } from '../api';
 import type { PaperTarget } from '../lib/assistantLinks';
 import { errorMessage, evTypeLabel, formatOptions, requestFailure } from '../lib/formatters';
 import RichText from './RichText';
@@ -94,7 +94,30 @@ function ReferenceAnswer({ answer, steps, answerLabel = '答案' }: Pick<MockQue
   </>;
 }
 
-function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, result, reference, onAnswer }: {
+function normalizeChoice(value: string | null | undefined): string {
+  const cleaned = (value ?? '').trim().replace(/^[\s*_`]+/, '');
+  const match = cleaned.match(/^([A-Za-z])(?=$|[.．、:：)）\s])/);
+  return (match ? match[1] : cleaned).replace(/[\s*_`]+$/, '').toUpperCase();
+}
+
+function variantOptionValue(label: string, index: number): string {
+  return /^[a-z]$/i.test(label) ? label.toUpperCase() : String.fromCharCode(65 + index);
+}
+
+function variantAnswerMatches(
+  variant: VariantQuestionView,
+  options: readonly { label: string; text: string }[],
+  selected: string,
+): boolean {
+  if (!selected.trim() || options.length === 0) return false;
+  const reference = normalizeChoice(variant.answer);
+  if (!reference) return false;
+  if (normalizeChoice(selected) === reference) return true;
+  const selectedOption = options.find(({ label }, index) => variantOptionValue(label, index) === selected);
+  return selectedOption ? normalizeChoice(selectedOption.text) === reference : false;
+}
+
+function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, result, reference, runId, paperId, onAnswer, onOpenSettings, onGenerationSettled }: {
   id: string;
   question: MockQuestion;
   blank: boolean;
@@ -103,9 +126,22 @@ function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, r
   reviewed: boolean;
   result?: DiagnosisQuestion;
   reference?: MockQuestion;
+  runId: string;
+  paperId: number;
   onAnswer: (answer: string) => void;
+  onOpenSettings: () => void;
+  onGenerationSettled: () => void;
 }) {
+  const [variant, setVariant] = useState<VariantQuestionView | null>(null);
+  const [variantStems, setVariantStems] = useState<string[]>([]);
+  const [variantAnswer, setVariantAnswer] = useState('');
+  const [variantChecked, setVariantChecked] = useState(false);
+  const [variantGenerating, setVariantGenerating] = useState(false);
+  const [variantFailure, setVariantFailure] = useState<ReturnType<typeof requestFailure> | null>(null);
   const { options, fallback } = formatOptions(question.options);
+  const variantOptions = variant ? formatOptions(variant.options).options : [];
+  const variantObjective = variantOptions.length > 0;
+  const variantCorrect = Boolean(variant && variantAnswerMatches(variant, variantOptions, variantAnswer));
   const questionLabel = `第 ${question.questionNo} 题`;
   const answerLabel = `${questionLabel}作答`;
   const { pointName, materialId, page, question: sourceQuestion, evType, ...otherSource } = question.source ?? {};
@@ -117,6 +153,28 @@ function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, r
     evType && evTypeLabel({ evType }),
     ...Object.entries(otherSource).map(([key, value]) => `${key} ${value}`),
   ].filter(Boolean).join(' · ');
+
+  async function requestVariant() {
+    if (variantGenerating) return;
+    setVariantGenerating(true);
+    setVariantFailure(null);
+    setVariantChecked(false);
+    try {
+      const next = await generateQuestionVariant(runId, paperId, question.questionNo, variantStems);
+      setVariant(next);
+      setVariantAnswer('');
+      setVariantChecked(false);
+      setVariantStems((stems) => (stems.includes(next.stem) ? stems : [...stems, next.stem]));
+    } catch (cause) {
+      const notice = requestFailure(cause);
+      setVariantFailure(cause instanceof ApiError && cause.status === 429 && !notice.quotaExhausted
+        ? { message: notice.message || '今日免费额度已用完，请在设置中填写自己的 API Key。', quotaExhausted: true }
+        : notice);
+    } finally {
+      setVariantGenerating(false);
+      onGenerationSettled();
+    }
+  }
 
   return <article className="point-card mock-question" id={id} tabIndex={-1} aria-label={questionLabel}>
     <h3>{questionLabel} <span className="badge">{question.questionType}</span></h3>
@@ -152,12 +210,60 @@ function MockQuestionCard({ id, question, blank, answer, submitting, reviewed, r
       {result.correct ? <CircleCheck aria-hidden="true" size={16} /> : <CircleX aria-hidden="true" size={16} />}
       <span>{result.correct ? '答对' : '答错'}{result.reasoning && `：${result.reasoning}`}</span>
     </p>}
-    {result?.correct === false && <details className="mock-review">
-      <summary>查看参考答案与步骤</summary>
-      {reference && (reference.answer || reference.steps)
-        ? <ReferenceAnswer answer={reference.answer} steps={reference.steps} answerLabel="参考答案" />
-        : <p className="muted">暂无参考答案与解题步骤。</p>}
-    </details>}
+    {result?.correct === false && <>
+      <details className="mock-review">
+        <summary>查看参考答案与步骤</summary>
+        {reference && (reference.answer || reference.steps)
+          ? <ReferenceAnswer answer={reference.answer} steps={reference.steps} answerLabel="参考答案" />
+          : <p className="muted">暂无参考答案与解题步骤。</p>}
+      </details>
+      <div className="mock-variant-actions">
+        <button type="button" className="mock-variant-trigger glass" disabled={variantGenerating}
+          onClick={() => void requestVariant()}>
+          <ClipboardPlus aria-hidden="true" size={15} />一键出变式题重练
+        </button>
+      </div>
+      {variantGenerating && <p className="muted mock-variant-loading" role="status">正在生成变式题…</p>}
+      {variantFailure && <RequestNotice failure={variantFailure} onOpenSettings={onOpenSettings} />}
+      {variant && <section className="mock-variant-card glass" aria-label="变式题重练">
+        <header className="mock-variant-header">
+          <span className="badge mock-variant-badge">{variant.questionType}</span>
+          <span className="muted">变式题重练</span>
+        </header>
+        <RichText text={variant.stem} className="mock-variant-stem" />
+        {variantObjective
+          ? <div className="mock-variant-options" role="radiogroup" aria-label="变式题选项">
+              {variantOptions.map(({ label, text }, optionIndex) => {
+                const optionId = `${id}-variant-option-${optionIndex}`;
+                const value = variantOptionValue(label, optionIndex);
+                return <div className="mock-variant-option" key={optionId}>
+                  <input type="radio" id={optionId} name={`${id}-variant`} value={value}
+                    checked={variantAnswer === value}
+                    aria-labelledby={`${optionId}-label ${optionId}-content`}
+                    onChange={() => { setVariantAnswer(value); setVariantChecked(false); }} />
+                  <label className="mock-option-label" id={`${optionId}-label`} htmlFor={optionId}>{label}．</label>
+                  <div className="mock-option-content" id={`${optionId}-content`}><RichText text={text} /></div>
+                </div>;
+              })}
+            </div>
+          : <textarea className="mock-variant-textarea" aria-label="变式题作答" placeholder="写下你的答案"
+              value={variantAnswer}
+              onChange={(event) => { setVariantAnswer(event.target.value); setVariantChecked(false); }} />}
+        <div className="mock-variant-controls">
+          <button type="button" className="primary mock-variant-check" onClick={() => setVariantChecked(true)}>核对答案</button>
+          <button type="button" className="mock-variant-next" disabled={variantGenerating}
+            onClick={() => void requestVariant()}>再练一题</button>
+        </div>
+        {variantChecked && <div className="mock-variant-result">
+          {variantObjective && <p className={`mock-variant-feedback ${variantCorrect ? 'mock-variant-feedback--correct' : 'mock-variant-feedback--review'}`} role="status">
+            {variantCorrect ? '回答正确' : '对照解析巩固'}
+          </p>}
+          <div className="mock-variant-reference">
+            <ReferenceAnswer answer={variant.answer} steps={variant.steps} answerLabel="参考答案" />
+          </div>
+        </div>}
+      </section>}
+    </>}
   </article>;
 }
 
@@ -453,7 +559,9 @@ export default function MockPapers({ id, runId, active, target, onOpenSettings, 
           id={questionId(question.questionNo)} question={question} blank={blank} submitting={submitting}
           reviewed={!!selectedAttemptId}
           answer={answers[question.questionNo] ?? ''} onAnswer={(answer) => updateAnswer(question.questionNo, answer)}
-          result={questionResults?.get(question.questionNo)} reference={references.get(question.questionNo)} />)}
+          result={questionResults?.get(question.questionNo)} reference={references.get(question.questionNo)}
+          runId={runId} paperId={paper.id} onOpenSettings={onOpenSettings}
+          onGenerationSettled={onGenerationSettled} />)}
       </div>
       {blank && !selectedAttemptId && <>
         <button type="button" className="primary" disabled={generating || submitting} onClick={() => void submit()}>

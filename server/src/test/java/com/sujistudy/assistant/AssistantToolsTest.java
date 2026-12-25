@@ -1,7 +1,12 @@
 package com.sujistudy.assistant;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.HarnessRun;
+import com.sujistudy.entity.Pack;
+import com.sujistudy.entity.PackPoint;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.sujistudy.knowledge.KnowledgeStateService;
 import com.sujistudy.knowledge.KnowledgeView;
 import com.sujistudy.llm.ChatModelFactory;
@@ -157,7 +162,7 @@ class AssistantToolsTest {
         var result = tools.execute("call", SEARCH, "{\"query\":\"三次握手\"}", RUN_ID);
 
         assertThat(result.status()).isEqualTo("completed");
-        assertThat(result.summary()).isEqualTo("未在关联材料中检索到相关证据。");
+        assertThat(result.summary()).isEqualTo("未在关联材料或复习笔记考点中检索到相关证据。");
         verify(orchestrator).requireOwnedRun(RUN_ID, USER_ID);
         verify(retriever).retrieve("三次握手", List.of(31L));
         verifyNoInteractions(papers, attempts, guard, quota, models, lock, knowledge);
@@ -383,6 +388,71 @@ class AssistantToolsTest {
         assertThat(result.status()).isEqualTo("failed");
         assertThat(result.summary()).contains("过于频繁");
         verifyNoInteractions(attempts);
+    }
+
+    @Test
+    void searchEvidenceReturnsMatchingPackPointsEvenWhenMaterialChunksAreEmpty() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "test");
+        TableInfoHelper.initTableInfo(assistant, Pack.class);
+        TableInfoHelper.initTableInfo(assistant, PackPoint.class);
+        var packMapper = mock(com.sujistudy.mapper.PackMapper.class);
+        var pointMapper = mock(com.sujistudy.mapper.PackPointMapper.class);
+        var pack = new com.sujistudy.entity.Pack();
+        pack.setId(3L);
+        pack.setRunId(RUN_ID);
+        var point = new com.sujistudy.entity.PackPoint();
+        point.setId(36L);
+        point.setPackId(3L);
+        point.setSection("数据链路层流量控制协议");
+        point.setPointName("停止等待协议机制");
+        point.setConclusion("每发送一帧就等待确认。");
+        point.setOrderIndex(1);
+        when(packMapper.selectOne(any())).thenReturn(pack);
+        when(pointMapper.selectList(any())).thenReturn(List.of(point));
+        var run = givenRun(RUN_ID, "DONE");
+        run.setMaterialIds("94");
+        when(retriever.retrieve("数据链路层 考点", List.of(94L))).thenReturn(List.of());
+        tools.setPackMappers(packMapper, pointMapper);
+
+        var result = tools.execute("search-pack", SEARCH, "{\"query\":\"数据链路层 考点\"}", RUN_ID);
+
+        assertThat(result.status()).isEqualTo("completed");
+        assertThat(result.summary())
+                .contains("pointId=36")
+                .contains("数据链路层流量控制协议")
+                .contains("停止等待协议机制");
+    }
+
+    @Test
+    void searchEvidenceDefaultsToLatestNoteWhenRunIdOmittedInGeneralSession() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "test");
+        TableInfoHelper.initTableInfo(assistant, Pack.class);
+        TableInfoHelper.initTableInfo(assistant, PackPoint.class);
+        var packMapper = mock(com.sujistudy.mapper.PackMapper.class);
+        var pointMapper = mock(com.sujistudy.mapper.PackPointMapper.class);
+        var pack = new Pack();
+        pack.setId(3L);
+        pack.setRunId(RUN_ID);
+        var point = new PackPoint();
+        point.setId(36L);
+        point.setPackId(3L);
+        point.setSection("数据链路层");
+        point.setPointName("停止等待协议机制");
+        point.setConclusion("每发送一帧等待确认。");
+        point.setOrderIndex(1);
+        when(packMapper.selectList(any())).thenReturn(List.of(pack));
+        when(packMapper.selectOne(any())).thenReturn(pack);
+        when(pointMapper.selectList(any())).thenReturn(List.of(point));
+        var run = givenRun(RUN_ID, "DONE");
+        run.setMaterialIds("94");
+        when(retriever.retrieve("数据链路层", List.of(94L))).thenReturn(List.of());
+        tools.setPackMappers(packMapper, pointMapper);
+
+        var result = tools.execute("auto-latest", SEARCH, "{\"query\":\"数据链路层\",\"limit\":20}", null);
+
+        assertThat(result.status()).isEqualTo("completed");
+        assertThat(result.runId()).isEqualTo(RUN_ID);
+        assertThat(result.summary()).contains("停止等待协议机制");
     }
 
     @Test

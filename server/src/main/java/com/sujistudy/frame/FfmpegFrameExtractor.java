@@ -3,6 +3,8 @@ package com.sujistudy.frame;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.service.FfmpegBinaryResolver;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -26,6 +28,7 @@ public class FfmpegFrameExtractor implements VideoFrameExtractor {
     private final int intervalSeconds;
     private final int maxCount;
     private final int maxWidth;
+    private FfmpegBinaryResolver binaryResolver;
 
     public FfmpegFrameExtractor(@Value("${SUJISTUDY_FFMPEG_PATH:ffmpeg}") String ffmpeg,
                                 @Value("${SUJISTUDY_FFPROBE_PATH:ffprobe}") String ffprobe,
@@ -42,9 +45,14 @@ public class FfmpegFrameExtractor implements VideoFrameExtractor {
         this.maxWidth = maxWidth;
     }
 
+    @Autowired(required = false)
+    public void setFfmpegBinaryResolver(FfmpegBinaryResolver binaryResolver) {
+        this.binaryResolver = binaryResolver;
+    }
+
     @Override
     public ExtractedFrames extract(Path video, Path workDir) {
-        String output = runCommand(List.of(ffprobe, "-v", "error", "-select_streams", "v", "-show_entries",
+        String output = runCommand(List.of(ffprobeCommand(), "-v", "error", "-select_streams", "v", "-show_entries",
                 "format=duration:stream=index,width,height:stream_disposition=attached_pic,default",
                 "-of", "json", video.toString()), workDir);
         JsonNode metadata;
@@ -64,11 +72,12 @@ public class FfmpegFrameExtractor implements VideoFrameExtractor {
                 duration.divide(BigDecimal.valueOf(maxCount), 0, RoundingMode.CEILING).longValueExact());
 
         int streamIndex = selectVideoStream(metadata.path("streams"));
-        String filter = "[0:" + streamIndex + "]fps=1/" + interval + ",split=2[imageInput][sampleInput];"
-                + "[imageInput]scale=" + maxWidth + ":-2[image];"
+        String filter = "[0:" + streamIndex + "]select='isnan(prev_selected_t)+gte(t-prev_selected_t,"
+                + interval + ")',split=2[imageInput][sampleInput];"
+                + "[imageInput]scale=" + maxWidth + ":-2,format=yuvj420p[image];"
                 + "[sampleInput]scale=64:36,format=gray[sample]";
         String frameLimit = String.valueOf(maxCount);
-        runCommand(List.of(ffmpeg, "-y", "-nostdin", "-v", "error", "-i", video.toString(),
+        runCommand(List.of(ffmpegCommand(), "-y", "-nostdin", "-v", "error", "-i", video.toString(),
                 "-filter_complex", filter,
                 "-map", "[image]", "-q:v", "2", "-frames:v", frameLimit,
                 workDir.resolve("frame-%05d.jpg").toString(),
@@ -96,6 +105,14 @@ public class FfmpegFrameExtractor implements VideoFrameExtractor {
         } catch (IOException e) {
             throw new IllegalStateException("Unable to list extracted video frames", e);
         }
+    }
+
+    private String ffmpegCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfmpeg() : ffmpeg;
+    }
+
+    private String ffprobeCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfprobe() : ffprobe;
     }
 
     private static int selectVideoStream(JsonNode streams) {

@@ -33,6 +33,10 @@ public class Material {
     private String preprocessError;
     @TableField("preprocess_attempt")
     private Integer preprocessAttempt;
+    @TableField("ocr_pages_spec")
+    private String ocrPagesSpec;
+    @TableField("local_source_path")
+    private String localSourcePath;
     @TableField("created_at")
     private LocalDateTime createdAt;
 
@@ -122,6 +126,22 @@ public class Material {
 
     public void setPreprocessAttempt(Integer preprocessAttempt) {
         this.preprocessAttempt = preprocessAttempt;
+    }
+
+    public String getOcrPagesSpec() {
+        return ocrPagesSpec;
+    }
+
+    public void setOcrPagesSpec(String ocrPagesSpec) {
+        this.ocrPagesSpec = ocrPagesSpec;
+    }
+
+    public String getLocalSourcePath() {
+        return localSourcePath;
+    }
+
+    public void setLocalSourcePath(String localSourcePath) {
+        this.localSourcePath = localSourcePath;
     }
 
     public LocalDateTime getCreatedAt() {

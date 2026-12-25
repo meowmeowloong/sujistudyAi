@@ -7,6 +7,7 @@ import com.sujistudy.service.MockAttemptService.Diagnosis;
 import com.sujistudy.service.MockAttemptService.SubmittedAnswer;
 import com.sujistudy.service.OperationGuardService;
 import com.sujistudy.service.OperationGuardService.LimitExceededException;
+import com.sujistudy.service.SamplePackService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -29,6 +30,7 @@ import java.util.Objects;
 public class MockAttemptController {
     private final MockAttemptService service;
     private final OperationGuardService guard;
+    private SamplePackService samplePackService;
 
     public MockAttemptController(MockAttemptService service) {
         this(service, OperationGuardService.withoutRedis());
@@ -40,11 +42,18 @@ public class MockAttemptController {
         this.guard = guard;
     }
 
+    @Autowired(required = false)
+    public void setSamplePackService(SamplePackService samplePackService) {
+        this.samplePackService = samplePackService;
+    }
+
     @PostMapping("/attempts")
     @ResponseStatus(HttpStatus.CREATED)
     public Diagnosis submit(@PathVariable("runId") String runId, @RequestBody AttemptRequest request) {
         Long userId = UserContext.require();
-        guard.requireMockAttempt(userId);
+        if (!SamplePackService.isSampleRun(runId)) {
+            guard.requireMockAttempt(userId);
+        }
         return service.submit(runId, userId, request.paperId(), request.answers());
     }
 

@@ -2,11 +2,13 @@ package com.sujistudy.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.cache.InMemoryExpiringCache;
 import com.sujistudy.service.PackService.PackView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -21,17 +23,20 @@ public class PackCache {
     private static final Duration BASE_TTL = Duration.ofMinutes(15);
     private static final int MAX_JITTER_SECONDS = 180;
 
+    @Nullable
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
+    private final InMemoryExpiringCache memory = new InMemoryExpiringCache(256);
 
-    public PackCache(StringRedisTemplate redis, ObjectMapper json) {
+    public PackCache(@Nullable StringRedisTemplate redis, ObjectMapper json) {
         this.redis = redis;
         this.json = json;
     }
 
     public PackView get(String runId) {
+        String key = PREFIX + runId;
         try {
-            String value = redis.opsForValue().get(PREFIX + runId);
+            String value = redis == null ? memory.get(key) : redis.opsForValue().get(key);
             if (value == null) {
                 return null;
             }
@@ -52,7 +57,13 @@ public class PackCache {
     public void put(PackView view) {
         try {
             Duration ttl = BASE_TTL.plusSeconds(ThreadLocalRandom.current().nextLong(0, MAX_JITTER_SECONDS + 1));
-            redis.opsForValue().set(PREFIX + view.pack().getRunId(), json.writeValueAsString(view), ttl);
+            String key = PREFIX + view.pack().getRunId();
+            String data = json.writeValueAsString(view);
+            if (redis == null) {
+                memory.set(key, data, ttl);
+            } else {
+                redis.opsForValue().set(key, data, ttl);
+            }
         } catch (DataAccessException | JsonProcessingException exception) {
             LOGGER.debug("写入复习包缓存失败");
         }
@@ -74,7 +85,12 @@ public class PackCache {
 
     private void invalidate(String runId) {
         try {
-            redis.delete(PREFIX + runId);
+            String key = PREFIX + runId;
+            if (redis == null) {
+                memory.delete(key);
+            } else {
+                redis.delete(key);
+            }
         } catch (DataAccessException exception) {
             LOGGER.debug("删除复习包缓存失败");
         }

@@ -1,7 +1,9 @@
 package com.sujistudy.asr;
 
+import com.sujistudy.service.FfmpegBinaryResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -26,6 +28,7 @@ public class FfmpegAudioSlicer implements AudioSlicer {
     private final String ffmpeg;
     private final String ffprobe;
     private final int maxSingleSeconds;
+    private FfmpegBinaryResolver binaryResolver;
 
     public FfmpegAudioSlicer(@Value("${SUJISTUDY_FFMPEG_PATH:ffmpeg}") String ffmpeg,
                             @Value("${SUJISTUDY_FFPROBE_PATH:ffprobe}") String ffprobe,
@@ -36,6 +39,11 @@ public class FfmpegAudioSlicer implements AudioSlicer {
         this.ffmpeg = ffmpeg;
         this.ffprobe = ffprobe;
         this.maxSingleSeconds = maxSingleSeconds;
+    }
+
+    @Autowired(required = false)
+    public void setFfmpegBinaryResolver(FfmpegBinaryResolver binaryResolver) {
+        this.binaryResolver = binaryResolver;
     }
 
     @Override
@@ -53,7 +61,7 @@ public class FfmpegAudioSlicer implements AudioSlicer {
             double length = end - offset;
             int chunkIndex = chunks.size();
             Path chunk = workDir.resolve("chunk-" + chunkIndex + ".wav");
-            run(ffmpeg, "-y", "-nostdin", "-v", "error", "-ss", Double.toString(offset), "-t",
+            run(ffmpegCommand(), "-y", "-nostdin", "-v", "error", "-ss", Double.toString(offset), "-t",
                     Double.toString(length), "-i", audioFile.toString(), "-vn", "-ac", "1", "-ar", "16000",
                     "-c:a", "pcm_s16le", chunk.toString());
 
@@ -65,7 +73,7 @@ public class FfmpegAudioSlicer implements AudioSlicer {
                 double start = Math.max(0, speech[0] - 0.15);
                 double paddedLength = Math.min(chunkDuration, speech[1] + 0.15) - start;
                 Path file = workDir.resolve("utter-" + chunkIndex + "-" + utterances.size() + ".wav");
-                run(ffmpeg, "-y", "-nostdin", "-v", "error", "-ss", Double.toString(start), "-t",
+                run(ffmpegCommand(), "-y", "-nostdin", "-v", "error", "-ss", Double.toString(start), "-t",
                         Double.toString(paddedLength), "-i", chunk.toString(), "-c:a", "pcm_s16le", file.toString());
                 utterances.add(new Utterance(file, Math.round((offset + speech[0]) * 1000),
                         Math.round((offset + speech[1]) * 1000)));
@@ -103,7 +111,7 @@ public class FfmpegAudioSlicer implements AudioSlicer {
 
     private List<double[]> detectSilences(Path file, double duration, String filter) {
         return detectSilencesOrEmpty(() -> {
-            String output = run(ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-i",
+            String output = run(ffmpegCommand(), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-i",
                     file.toString(), "-vn", "-af", filter, "-f", "null", "-");
             return silences(output, duration);
         });
@@ -119,12 +127,12 @@ public class FfmpegAudioSlicer implements AudioSlicer {
     }
 
     public void generateProbeAudio(Path target) {
-        run(ffmpeg, "-y", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+        run(ffmpegCommand(), "-y", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
                 "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", target.toString());
     }
 
     private double duration(Path file) {
-        String output = run(ffprobe, "-v", "error", "-show_entries", "format=duration", "-of",
+        String output = run(ffprobeCommand(), "-v", "error", "-show_entries", "format=duration", "-of",
                 "default=nw=1:nk=1", file.toString()).strip();
         try {
             double duration = Double.parseDouble(output);
@@ -135,6 +143,14 @@ public class FfmpegAudioSlicer implements AudioSlicer {
             // Report ffprobe's output below.
         }
         throw new IllegalStateException("ffprobe 返回无效时长: " + summarize(output));
+    }
+
+    private String ffmpegCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfmpeg() : ffmpeg;
+    }
+
+    private String ffprobeCommand() {
+        return binaryResolver != null ? binaryResolver.resolveFfprobe() : ffprobe;
     }
 
     private static List<double[]> silences(String output, double duration) {

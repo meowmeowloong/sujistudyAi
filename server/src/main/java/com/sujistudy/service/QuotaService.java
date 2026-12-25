@@ -106,6 +106,10 @@ public class QuotaService {
         return toStatus(effectiveLimit, used);
     }
 
+    public boolean requiresOwnKey(Long userId) {
+        return isEnforced() && userId != null && hasOwnChatKey(userId);
+    }
+
     @Transactional
     public void resetTodayUsage(Long userId) {
         LocalDate date = quota.today();

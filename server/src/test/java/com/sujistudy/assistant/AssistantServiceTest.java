@@ -512,7 +512,7 @@ class AssistantServiceTest {
         verify(streamingModel, times(2)).chat(requests.capture(), any(StreamingChatResponseHandler.class));
         var initialRequest = requests.getAllValues().get(0);
         assertThat(initialRequest.toolSpecifications()).extracting(ToolSpecification::name).containsExactly(GENERATE);
-        assertThat(initialRequest.messages().get(0).toString()).contains("仅当本次 message 明确要求", "禁止代写、猜测或补造答案");
+        assertThat(initialRequest.messages().get(0).toString()).contains("应优先调用 search_material_evidence", "禁止代写、猜测或补造答案");
         var followUp = requests.getValue().messages();
         assertThat(followUp).hasSize(3);
         assertThat(((AiMessage) followUp.get(1)).toolExecutionRequests().get(0).id()).isEqualTo("provider-call-1");

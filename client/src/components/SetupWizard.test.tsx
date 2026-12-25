@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getToken, setToken } from '../api';
+import type { DesktopStatus, FfmpegStatus } from '../api';
 import App from '../App';
 import SetupWizard from './SetupWizard';
 
@@ -12,6 +13,46 @@ function jsonResponse(body: unknown, status = 200) {
     headers: { 'Content-Type': 'application/json' },
   });
 }
+
+function ffmpegStatus(overrides: Partial<FfmpegStatus> = {}): FfmpegStatus {
+  return {
+    available: false,
+    installing: false,
+    downloadConfigured: true,
+    progressPercent: 0,
+    downloadProgressPercent: 0,
+    phase: 'IDLE',
+    lastError: null,
+    ffmpeg: { available: false, source: 'missing', path: null, version: null },
+    ffprobe: { available: false, source: 'missing', path: null, version: null },
+    ...overrides,
+  };
+}
+
+function desktopStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
+  return {
+    deployMode: 'desktop',
+    dataDir: 'C:\\Users\\34321\\SujiStudyAI',
+    onboardingCompleted: false,
+    usingTrialGateway: false,
+    trialGatewayConfigured: true,
+    trialGatewayUrl: 'https://trial.example',
+    trialRemainingUnits: 0,
+    trialLimitUnits: 10,
+    machineCodeHash: 'a'.repeat(64),
+    modelsConfigured: false,
+    ffmpeg: ffmpegStatus(),
+    ...overrides,
+  };
+}
+
+const desktopSetupStatus = {
+  initialized: false,
+  deployMode: 'desktop' as const,
+  registrationMode: 'open' as const,
+  allowedEmailDomains: [],
+  defaultDailyQuota: 20,
+};
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -349,5 +390,176 @@ describe('App 初始化分流与禁用态处理', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('账户或密码错误');
     expect(screen.getByRole('dialog', { name: '登录' })).toBeVisible();
     expect(screen.getByRole('heading', { level: 2, name: '登录' })).toBeVisible();
+  });
+});
+
+describe('SetupWizard 桌面端三步启程向导', () => {
+  it('静默建立本机会话，领取免配置免费体验，完成 FFmpeg 体检安装并回调进入工作区', async () => {
+    const onCompleted = vi.fn();
+    const readyFfmpeg = ffmpegStatus({
+      available: true,
+      phase: 'DONE',
+      progressPercent: 100,
+      downloadProgressPercent: 100,
+      ffmpeg: {
+        available: true, source: 'private-bin',
+        path: 'C:\\Users\\34321\\SujiStudyAI\\bin\\ffmpeg.exe', version: 'ffmpeg version 7.0',
+      },
+      ffprobe: {
+        available: true, source: 'private-bin',
+        path: 'C:\\Users\\34321\\SujiStudyAI\\bin\\ffprobe.exe', version: 'ffprobe version 7.0',
+      },
+    });
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/desktop/status') return jsonResponse(desktopStatus());
+      if (url === '/api/desktop/session') {
+        return jsonResponse({
+          token: 'desktop-session-token',
+          previewToken: 'desktop-preview-token',
+          user: { id: 1, username: 'desktop', role: 'ADMIN' },
+          onboardingCompleted: false,
+        });
+      }
+      if (url === '/api/desktop/trial/claim') {
+        return jsonResponse({
+          claimed: true,
+          remainingUnits: 9,
+          limitUnits: 10,
+          expiresAt: '2027-01-01T00:00:00Z',
+          guides: [],
+          usingTrialGateway: true,
+          modelsConfigured: true,
+          onboardingCompleted: false,
+          status: desktopStatus({
+            usingTrialGateway: true,
+            modelsConfigured: true,
+            trialRemainingUnits: 9,
+            trialLimitUnits: 10,
+          }),
+        });
+      }
+      if (url === '/api/desktop/ffmpeg/status') return jsonResponse(ffmpegStatus());
+      if (url === '/api/desktop/ffmpeg/install') return jsonResponse(readyFfmpeg);
+      if (url === '/api/desktop/complete') {
+        return jsonResponse(desktopStatus({
+          onboardingCompleted: true,
+          usingTrialGateway: true,
+          modelsConfigured: true,
+          trialRemainingUnits: 9,
+          trialLimitUnits: 10,
+          ffmpeg: readyFfmpeg,
+        }));
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<SetupWizard initialStatus={desktopSetupStatus} onCompleted={onCompleted} />);
+
+    expect(await screen.findByText('C:\\Users\\34321\\SujiStudyAI')).toBeVisible();
+    expect(screen.getByText('免登录单机使用，数据全部留在您的电脑上')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '开始配置' }));
+    await waitFor(() => expect(getToken()).toBe('desktop-session-token'));
+    expect(fetchMock).toHaveBeenCalledWith('/api/desktop/session', expect.objectContaining({ method: 'POST' }));
+
+    expect(await screen.findByRole('button', { name: '一键领取并配置体验额度' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '一键领取并配置体验额度' }));
+    expect(await screen.findByText(/体验额度已领取：剩余 9 ／ 总计 10/)).toBeVisible();
+    expect(screen.getByText(/4 个模型槽位已就绪/)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith('/api/desktop/trial/claim', expect.objectContaining({ method: 'POST' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }));
+    expect(await screen.findByText('FFmpeg 未就绪')).toBeVisible();
+    expect(screen.getByRole('button', { name: '重新检测' })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '一键安装 FFmpeg' }));
+    await waitFor(() => expect(fetchMock)
+      .toHaveBeenCalledWith('/api/desktop/ffmpeg/install', expect.objectContaining({ method: 'POST' })));
+    expect(await screen.findByText('FFmpeg 已就绪')).toBeVisible();
+    expect(screen.getByText('ffprobe 已就绪')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '完成并进入工作区' }));
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    expect(onCompleted).toHaveBeenCalledWith(expect.objectContaining({
+      deployMode: 'desktop',
+      onboardingCompleted: true,
+    }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/desktop/complete', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('展示网关不可用中文引导，支持预设胶囊与个人 API Key 一键填充四槽位并跳过进入体检', async () => {
+    const onCompleted = vi.fn();
+    const readyFfmpeg = ffmpegStatus({
+      available: true,
+      phase: 'DONE',
+      ffmpeg: { available: true, source: 'private-bin', path: '/bin/ffmpeg', version: 'ffmpeg 7.0' },
+      ffprobe: { available: true, source: 'private-bin', path: '/bin/ffprobe', version: 'ffprobe 7.0' },
+    });
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/desktop/status') {
+        return jsonResponse(desktopStatus({
+          dataDir: 'D:\\SujiStudy',
+          trialGatewayConfigured: false,
+          trialGatewayUrl: null,
+        }));
+      }
+      if (url === '/api/desktop/session') {
+        return jsonResponse({
+          token: 'desktop-session-token',
+          user: { id: 1, username: 'desktop', role: 'ADMIN' },
+          onboardingCompleted: false,
+        });
+      }
+      if (url === '/api/desktop/models/apply-key') {
+        return jsonResponse(desktopStatus({ modelsConfigured: true }));
+      }
+      if (url === '/api/desktop/ffmpeg/status') return jsonResponse(readyFfmpeg);
+      return jsonResponse({}, 404);
+    });
+
+    render(<SetupWizard initialStatus={desktopSetupStatus} onCompleted={onCompleted} />);
+    fireEvent.click(await screen.findByRole('button', { name: '开始配置' }));
+    await waitFor(() => expect(getToken()).toBe('desktop-session-token'));
+
+    expect(await screen.findByText(/公益体验网关暂不可用/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '免配置免费体验' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /使用我的 API Key/ }));
+
+    expect(screen.getByRole('button', { name: '硅基流动（SiliconFlow）' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '智谱 AI（BigModel）' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '阿里云百炼' })).toBeVisible();
+    const keyLink = screen.getByRole('link', { name: '前往官网获取免费 Key' });
+    expect(keyLink).toHaveAttribute('href', 'https://cloud.siliconflow.cn/i/HJEAkClz');
+    expect(keyLink).toHaveAttribute('target', '_blank');
+    expect(keyLink).toHaveAttribute('rel', 'noreferrer');
+
+    fireEvent.click(screen.getByRole('button', { name: '智谱 AI（BigModel）' }));
+    expect(screen.getByRole('link', { name: '前往官网获取免费 Key' }))
+      .toHaveAttribute('href', 'https://www.bigmodel.cn/invite?icode=aMyt%2BDprP9b1VdaQmZMFfJmwcr074zMJTpgMb8zZZvg%3D');
+    fireEvent.click(screen.getByRole('button', { name: '硅基流动（SiliconFlow）' }));
+
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: ' sk-desktop-test ' } });
+    fireEvent.click(screen.getByRole('button', { name: '一键应用全部可用槽位' }));
+    expect(await screen.findByText(/已将 硅基流动（SiliconFlow） 应用到全部可用模型槽位/)).toBeVisible();
+
+    const applyCall = fetchMock.mock.calls.find(([url]) => url === '/api/desktop/models/apply-key');
+    expect(applyCall?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(applyCall?.[1]?.body))).toEqual({
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      apiKey: 'sk-desktop-test',
+      models: {
+        chat: 'Qwen/Qwen2.5-72B-Instruct',
+        asr: 'XingChenAGI/XingChenASR-Diarize-V3.0',
+        ocr: 'Qwen/Qwen2.5-VL-72B-Instruct',
+        embedding: 'BAAI/bge-m3',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '先跳过，稍后再配' }));
+    expect(await screen.findByText('FFmpeg 已就绪')).toBeVisible();
+    expect(screen.getByText(/4 个模型槽位已就绪/)).toBeVisible();
+    expect(onCompleted).not.toHaveBeenCalled();
   });
 });

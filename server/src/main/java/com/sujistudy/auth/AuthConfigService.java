@@ -45,7 +45,8 @@ public class AuthConfigService {
         String mode = switch (normalize(deployMode)) {
             case "local" -> "local";
             case "cloud" -> "cloud";
-            default -> throw new IllegalArgumentException("SUJISTUDY_DEPLOY_MODE 必须为 local 或 cloud");
+            case "desktop" -> "desktop";
+            default -> throw new IllegalArgumentException("SUJISTUDY_DEPLOY_MODE 必须为 local、cloud 或 desktop");
         };
         String registrationMode = switch (normalize(registration)) {
             case "off" -> "off";
@@ -150,7 +151,8 @@ public class AuthConfigService {
         return switch (normalize(value)) {
             case "local" -> "local";
             case "cloud" -> "cloud";
-            default -> throw new IllegalArgumentException("部署形态必须为 local 或 cloud");
+            case "desktop" -> "desktop";
+            default -> throw new IllegalArgumentException("部署形态必须为 local、cloud 或 desktop");
         };
     }
 

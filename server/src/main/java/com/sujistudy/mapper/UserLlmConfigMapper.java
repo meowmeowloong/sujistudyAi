@@ -2,7 +2,7 @@ package com.sujistudy.mapper;
 
 import com.sujistudy.entity.UserLlmConfig;
 import org.apache.ibatis.annotations.Delete;
-import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -20,11 +20,7 @@ public interface UserLlmConfigMapper {
     @Select("SELECT " + SLOT_COLUMNS + " FROM user_llm_config WHERE user_id = #{userId}")
     List<UserLlmConfig> listByUser(@Param("userId") Long userId);
 
-    @Insert("""
-            INSERT INTO user_llm_config (user_id, capability, base_url, model, api_key_cipher)
-            VALUES (#{userId}, #{capability}, #{baseUrl}, #{model}, #{cipher})
-            ON DUPLICATE KEY UPDATE base_url = #{baseUrl}, model = #{model}, api_key_cipher = #{cipher}
-            """)
+    @InsertProvider(type = DialectSqlProvider.class, method = "upsertUserLlmSlot")
     int upsertSlot(@Param("userId") Long userId, @Param("capability") String capability, @Param("baseUrl") String baseUrl,
                    @Param("model") String model, @Param("cipher") String cipher);
 
@@ -32,7 +28,8 @@ public interface UserLlmConfigMapper {
     Long lockSlot(@Param("userId") Long userId, @Param("capability") String capability);
 
     @Update("""
-            UPDATE user_llm_config SET base_url = #{baseUrl}, model = #{model}
+            UPDATE user_llm_config
+            SET base_url = #{baseUrl}, model = #{model}, updated_at = CURRENT_TIMESTAMP
             WHERE user_id = #{userId} AND capability = #{capability}
             """)
     void updateSlotEndpoint(@Param("userId") Long userId, @Param("capability") String capability,

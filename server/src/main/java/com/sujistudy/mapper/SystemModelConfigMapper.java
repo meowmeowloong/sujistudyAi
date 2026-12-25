@@ -2,7 +2,7 @@ package com.sujistudy.mapper;
 
 import com.sujistudy.entity.SystemModelConfig;
 import org.apache.ibatis.annotations.Delete;
-import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -20,11 +20,7 @@ public interface SystemModelConfigMapper {
     @Select("SELECT " + SLOT_COLUMNS + " FROM system_model_config")
     List<SystemModelConfig> listAll();
 
-    @Insert("""
-            INSERT INTO system_model_config (capability, base_url, model, api_key_cipher)
-            VALUES (#{capability}, #{baseUrl}, #{model}, #{cipher})
-            ON DUPLICATE KEY UPDATE base_url = #{baseUrl}, model = #{model}, api_key_cipher = #{cipher}
-            """)
+    @InsertProvider(type = DialectSqlProvider.class, method = "upsertSystemModelSlot")
     int upsertSlot(@Param("capability") String capability, @Param("baseUrl") String baseUrl,
                    @Param("model") String model, @Param("cipher") String cipher);
 
@@ -32,7 +28,8 @@ public interface SystemModelConfigMapper {
     String lockSlot(@Param("capability") String capability);
 
     @Update("""
-            UPDATE system_model_config SET base_url = #{baseUrl}, model = #{model}
+            UPDATE system_model_config
+            SET base_url = #{baseUrl}, model = #{model}, updated_at = CURRENT_TIMESTAMP
             WHERE capability = #{capability}
             """)
     void updateSlotEndpoint(@Param("capability") String capability,

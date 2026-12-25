@@ -2,6 +2,7 @@ package com.sujistudy.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sujistudy.entity.Material;
 import com.sujistudy.entity.MaterialBlock;
@@ -9,6 +10,8 @@ import com.sujistudy.entity.Question;
 import com.sujistudy.extract.DocumentFormat;
 import com.sujistudy.extract.ExtractedQuestion;
 import com.sujistudy.extract.HeuristicQuestionExtractor;
+import com.sujistudy.extract.MaterialOcrText;
+import com.sujistudy.lock.LocalRowLockManager;
 import com.sujistudy.mapper.MaterialBlockMapper;
 import com.sujistudy.mapper.MaterialMapper;
 import com.sujistudy.mapper.QuestionMapper;
@@ -16,6 +19,7 @@ import com.sujistudy.model.MaterialType;
 import com.sujistudy.service.ExtractionService.MaterialNotFoundException;
 import com.sujistudy.storage.StorageProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -31,6 +35,7 @@ public class QuestionExtractionService {
     private static final String BLOCK_TITLE = "TITLE";
     private static final String BLOCK_PARAGRAPH = "PARAGRAPH";
     private static final String BLOCK_TABLE = "TABLE";
+    private static final String BLOCK_IMAGE = "IMAGE";
     private static final int MIN_EXAMPLE_STEM_LENGTH = 6;
     private static final int MIN_EXAMPLE_COUNT = 2;
 
@@ -42,6 +47,7 @@ public class QuestionExtractionService {
     private final ExtractionService extractionService;
     private final PptxImageTextService pptxImageTextService;
     private final TransactionTemplate transaction;
+    private LocalRowLockManager localRowLockManager = LocalRowLockManager.withoutLocking();
 
     public QuestionExtractionService(MaterialMapper materialMapper, QuestionMapper questionMapper,
                                      MaterialBlockMapper materialBlockMapper, StorageProvider storageProvider,
@@ -57,6 +63,13 @@ public class QuestionExtractionService {
         this.extractionService = extractionService;
         this.pptxImageTextService = pptxImageTextService;
         this.transaction = new TransactionTemplate(transactionManager);
+    }
+
+    @Autowired(required = false)
+    public void setLocalRowLockManager(LocalRowLockManager localRowLockManager) {
+        if (localRowLockManager != null) {
+            this.localRowLockManager = localRowLockManager;
+        }
     }
 
     public QuestionExtractionResult extract(Long materialId) {
@@ -120,9 +133,13 @@ public class QuestionExtractionService {
         return transaction.execute(status -> {
             if (exampleSource) {
                 // 与覆盖上传共用材料行锁，确保抽取结果仍对应当前文件。
-                Material current = materialMapper.selectOne(Wrappers.<Material>lambdaQuery()
-                        .eq(Material::getId, materialId)
-                        .last("FOR UPDATE"));
+                var materialQuery = Wrappers.<Material>lambdaQuery().eq(Material::getId, materialId);
+                if (localRowLockManager.supportsSelectForUpdate()) {
+                    materialQuery.last("FOR UPDATE");
+                } else {
+                    localRowLockManager.lockRow("material", materialId);
+                }
+                Material current = materialMapper.selectOne(materialQuery);
                 if (current == null || !Objects.equals(current.getObjectKey(), material.getObjectKey())) {
                     return new QuestionExtractionResult(materialId, 0);
                 }
@@ -217,6 +234,23 @@ public class QuestionExtractionService {
     private static String joinText(List<MaterialBlock> blocks) {
         StringBuilder text = new StringBuilder();
         for (MaterialBlock block : blocks) {
+            if (BLOCK_IMAGE.equals(block.getBlockType())) {
+                String imageRef = imageRef(block.getText());
+                if (imageRef != null && !imageRef.isBlank()) {
+                    if (text.length() > 0) {
+                        text.append('\n');
+                    }
+                    text.append("![图片](").append(imageRef).append(')');
+                }
+                String ocrText = MaterialOcrText.rawOcrText(block);
+                if (ocrText != null) {
+                    if (text.length() > 0) {
+                        text.append('\n');
+                    }
+                    text.append(ocrText);
+                }
+                continue;
+            }
             if (!BLOCK_TITLE.equals(block.getBlockType())
                     && !BLOCK_PARAGRAPH.equals(block.getBlockType())
                     && !BLOCK_TABLE.equals(block.getBlockType())) {
@@ -231,6 +265,19 @@ public class QuestionExtractionService {
             text.append(block.getText());
         }
         return text.toString();
+    }
+
+    private static String imageRef(String metadata) {
+        if (metadata == null || metadata.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode image = new ObjectMapper().readTree(metadata);
+            String ref = image.path("originalRef").asText(null);
+            return ref == null || ref.isBlank() ? image.path("objectKey").asText(null) : ref;
+        } catch (IOException exception) {
+            return null;
+        }
     }
 
     private byte[] readObject(String objectKey) {

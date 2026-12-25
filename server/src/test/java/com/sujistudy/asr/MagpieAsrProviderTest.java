@@ -40,6 +40,7 @@ class MagpieAsrProviderTest {
     private HttpServer server;
     private final AtomicInteger requests = new AtomicInteger();
     private final AtomicInteger transcriptionRequests = new AtomicInteger();
+    private final AtomicInteger chunkRequests = new AtomicInteger();
     private final ObjectMapper json = new ObjectMapper();
     private boolean failFirstRequest;
     private boolean blankSecondUtterance;
@@ -77,7 +78,12 @@ class MagpieAsrProviderTest {
         server.createContext("/v1/audio/transcriptions", exchange -> {
             try (exchange) {
                 transcriptionRequests.incrementAndGet();
-                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                byte[] bodyBytes = exchange.getRequestBody().readAllBytes();
+                String body = new String(bodyBytes, StandardCharsets.UTF_8);
+                String rawBody = new String(bodyBytes, StandardCharsets.ISO_8859_1);
+                if (rawBody.indexOf('\u0005') >= 0 || rawBody.indexOf('\u0006') >= 0) {
+                    chunkRequests.incrementAndGet();
+                }
                 boolean valid = exchange.getRequestHeaders().getFirst("Content-Type").startsWith("multipart/form-data; boundary=")
                         && "Bearer test-key".equals(exchange.getRequestHeaders().getFirst("Authorization"))
                         && body.contains("name=\"model\"\r\n\r\ntest-model")
@@ -174,11 +180,16 @@ class MagpieAsrProviderTest {
     void retranscribesEachUtteranceWhenChunksReturnOnlyText() {
         var provider = provider("transcriptions");
         try {
-            assertEquals(expectedSegments().stream()
+            var expected = expectedSegments().stream()
                     .map(segment -> new AsrSegment(segment.startMs(), segment.endMs(), "transcript", null))
-                    .toList(), transcribe(provider));
-            assertEquals(6, transcriptionRequests.get());
+                    .toList();
+            assertEquals(expected, transcribe(provider));
+            assertEquals(5, transcriptionRequests.get());
+            assertEquals(1, chunkRequests.get());
             assertEquals(0, requests.get());
+            assertEquals(expected, transcribe(provider));
+            assertEquals(9, transcriptionRequests.get());
+            assertEquals(1, chunkRequests.get());
         } finally {
             provider.shutdown();
         }
@@ -261,7 +272,8 @@ class MagpieAsrProviderTest {
             assertEquals(1, firstProbeCount.get());
             assertEquals(8, firstRecognitions.get());
             assertEquals(4, secondRecognitions.get());
-            assertEquals(6, transcriptionRequests.get());
+            assertEquals(5, transcriptionRequests.get());
+            assertEquals(1, chunkRequests.get());
             verify(configs, times(2)).get(7L, ModelCapability.ASR);
             verify(configs, times(2)).get(8L, ModelCapability.ASR);
             verify(configs).get(9L, ModelCapability.ASR);

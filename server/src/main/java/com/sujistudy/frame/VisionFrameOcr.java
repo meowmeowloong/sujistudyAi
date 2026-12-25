@@ -70,6 +70,12 @@ public class VisionFrameOcr implements FrameOcr {
 
     @Override
     public String recognize(Path image) {
+        return recognize(image, PROMPT);
+    }
+
+    @Override
+    public String recognize(Path image, String prompt) {
+        String effectivePrompt = prompt == null || prompt.isBlank() ? PROMPT : prompt;
         ResolvedConfig resolved = resolveConfig();
         Config config = resolved.config();
         OkHttpClient httpClient;
@@ -86,7 +92,7 @@ public class VisionFrameOcr implements FrameOcr {
             body.put("model", config.model());
             body.put("max_tokens", 1200);
             ArrayNode content = body.putArray("messages").addObject().put("role", "user").putArray("content");
-            content.addObject().put("type", "text").put("text", PROMPT);
+            content.addObject().put("type", "text").put("text", effectivePrompt);
             content.addObject().put("type", "image_url").putObject("image_url")
                     .put("url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(bytes));
             String root = LlmConfigService.rootBaseUrl(config.baseUrl());

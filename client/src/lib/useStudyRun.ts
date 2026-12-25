@@ -61,5 +61,13 @@ export function useStudyRun(initialId: string | null, onLoaded: (pack: PackView,
     void poll(id);
   }, [cancel, onLoaded]);
 
-  return { studyRun, load };
+  const updatePack = useCallback((nextPack: PackView) => {
+    setStudyRun((current) => {
+      const matchesRun = current.id === nextPack.pack.runId || current.pack?.pack.runId === nextPack.pack.runId;
+      if (!current.id || !matchesRun) return current;
+      return { ...current, pack: nextPack };
+    });
+  }, []);
+
+  return { studyRun, load, updatePack };
 }

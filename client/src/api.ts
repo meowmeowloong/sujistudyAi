@@ -8,7 +8,7 @@ export interface User {
 }
 
 export interface AuthConfig {
-  deployMode: 'local' | 'cloud';
+  deployMode: 'local' | 'cloud' | 'desktop';
   registrationMode: 'off' | 'open' | 'jlu-email';
   allowedEmailDomains: string[];
   accountManagementEnabled: boolean;
@@ -57,12 +57,78 @@ export interface UserProfile extends User {
 
 export interface SetupStatus {
   initialized: boolean;
-  deployMode: 'local' | 'cloud';
+  deployMode: 'local' | 'cloud' | 'desktop';
   registrationMode: 'off' | 'open' | 'jlu-email';
   allowedEmailDomains: string[];
   defaultDailyQuota: number;
   emailVerifyEnabled?: boolean;
   icpNumber?: string;
+}
+
+export interface FfmpegBinaryStatus {
+  available: boolean;
+  source: string;
+  path: string | null;
+  version: string | null;
+}
+
+export interface FfmpegStatus {
+  available: boolean;
+  installing: boolean;
+  downloadConfigured: boolean;
+  progressPercent: number;
+  downloadProgressPercent: number;
+  phase: string;
+  lastError: string | null;
+  ffmpeg: FfmpegBinaryStatus;
+  ffprobe: FfmpegBinaryStatus;
+}
+
+export interface DesktopTrialGuide {
+  provider?: string;
+  name?: string;
+  url?: string;
+  description?: string;
+  [key: string]: unknown;
+}
+
+export interface DesktopStatus {
+  deployMode: 'local' | 'cloud' | 'desktop';
+  dataDir: string;
+  onboardingCompleted: boolean;
+  usingTrialGateway: boolean;
+  trialGatewayConfigured: boolean;
+  trialGatewayUrl: string | null;
+  trialRemainingUnits: number;
+  trialLimitUnits: number;
+  machineCodeHash: string;
+  modelsConfigured: boolean;
+  ffmpeg: FfmpegStatus;
+}
+
+export interface DesktopSessionResponse {
+  token: string;
+  previewToken?: string;
+  user: User;
+  onboardingCompleted: boolean;
+}
+
+export interface DesktopTrialClaimResponse {
+  claimed: boolean;
+  remainingUnits: number;
+  limitUnits: number;
+  expiresAt: string;
+  guides: DesktopTrialGuide[];
+  usingTrialGateway: boolean;
+  modelsConfigured: boolean;
+  onboardingCompleted: boolean;
+  status: DesktopStatus;
+}
+
+export interface DesktopApplyKeyPayload {
+  baseUrl: string;
+  apiKey: string;
+  models: Partial<Record<ModelCapability, string>>;
 }
 
 export interface SetupInitializePayload {
@@ -182,14 +248,41 @@ export interface Material {
   status?: string;
   preprocessStage?: string | null;
   preprocessError?: string | null;
+  ocrPagesSpec?: string | null;
 }
 
 export type MaterialType = 'VIDEO' | 'LECTURE_PDF' | 'SLIDE' | 'QUIZ' | 'ASSIGNMENT' | 'PAST_EXAM';
+
+export interface OcrPagesResult {
+  material: Material;
+  processedPages: number[];
+  updatedBlocks: number;
+}
 
 export interface VideoSummary {
   status: 'MISSING' | 'GENERATING' | 'READY' | 'FAILED';
   error: string | null;
   sentences: { text: string; startMs: number; endMs: number }[];
+}
+
+export type VideoEmphasisCategory = 'MUST_TEST' | 'TRAP' | 'SCOPE' | 'HOMEWORK';
+
+export interface VideoEmphasisItem {
+  id: number | null;
+  seq: number | null;
+  category: VideoEmphasisCategory;
+  summary: string;
+  quoteText: string;
+  matchedKeywords: string;
+  startMs: number;
+  endMs: number;
+  segmentIds: string;
+}
+
+export interface VideoEmphasis {
+  status: 'MISSING' | 'GENERATING' | 'READY' | 'FAILED';
+  error: string | null;
+  items: VideoEmphasisItem[];
 }
 
 export interface UploadSessionInfo {
@@ -270,6 +363,23 @@ export interface PackPoint {
   conclusion: string;
   status: string;
   orderIndex: number;
+  examPaperHits?: number;
+  pastExamHits?: number;
+  totalQuestionHits?: number;
+  examHeatScore?: number;
+  examYearsJson?: string | null;
+}
+
+export interface PackPointQuestion {
+  id: number;
+  packId: number;
+  pointId: number;
+  materialId: number;
+  questionId: number;
+  sourceType: string;
+  yearTag: string | null;
+  isRepeatStem: boolean;
+  matchReason: string | null;
 }
 
 export type SupplementMode = 'MODEL_KNOWLEDGE' | 'WEB_SEARCH';
@@ -326,12 +436,69 @@ export interface PackContrast {
   rightEvidence: PackContrastEvidence[];
 }
 
+export interface PackEmphasis {
+  id: number;
+  packId: number;
+  materialId: number;
+  pointId: number | null;
+  category: VideoEmphasisCategory;
+  summary: string;
+  startMs: number;
+  endMs: number;
+  orderIndex: number;
+}
+
 export interface PackView {
   pack: { id: number; runId: string; title: string; status: string; structureJson: string | null; createdAt?: string | null };
   points: { point: PackPoint; evidences: PackEvidence[] }[];
   quickRefs: PackQuickRef[];
   contrasts: PackContrast[];
   supplements: PointSupplement[];
+  emphases?: PackEmphasis[];
+  pointQuestions?: PackPointQuestion[];
+  masteredPointIds?: number[];
+}
+
+export type StudyProgressView = {
+  runId: string;
+  masteredPointIds: number[];
+};
+
+export type PointMasteryResult = {
+  runId: string;
+  pointId: number;
+  mastered: boolean;
+  masteredPointIds: number[];
+};
+
+export type FlashcardInterval = 'TODAY' | 'THREE_DAYS' | 'SEVEN_DAYS';
+
+export interface FlashcardProgressItem {
+  cardKey: string;
+  intervalTag: FlashcardInterval;
+  nextReviewAt: string;
+  updatedAt: string;
+}
+
+export interface FlashcardProgressList {
+  runId: string;
+  items: FlashcardProgressItem[];
+}
+
+export interface FlashcardSaveResult {
+  runId: string;
+  item: FlashcardProgressItem;
+  items: FlashcardProgressItem[];
+}
+
+export interface VariantQuestionView {
+  variantOfQuestionNo: number;
+  questionType: string;
+  stem: string;
+  options: string[] | null;
+  answer: string;
+  steps: string | null;
+  source: Record<string, string> | null;
 }
 
 export interface AssistantCitation {
@@ -343,6 +510,7 @@ export interface AssistantCitation {
 
 export interface AssistantReply {
   sessionId: string;
+  messageId?: number | null;
   answer: string;
   citations: AssistantCitation[];
   tools?: AssistantToolEvent[];
@@ -369,6 +537,8 @@ export interface AssistantSessionSummary {
   title: string;
   runId?: string | null;
   runTitle?: string | null;
+  parentSessionId?: string | null;
+  branchUpToMsgId?: number | null;
   messageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -391,6 +561,7 @@ export interface Question {
   id: number;
   questionNo: string;
   stem: string | null;
+  imageRefsJson?: string | null;
   optionsJson: string | null;
   answer: string | null;
   section: string | null;
@@ -591,7 +762,8 @@ const tokenKey = 'sujistudy.token';
 const tokenEvent = 'sujistudy:token-change';
 const loginUrl = '/api/auth/login';
 const llmConfigUrl = '/api/me/llm-config';
-const runsUrl = '/api/harness/runs';
+const harnessUrl = '/api/harness';
+const runsUrl = `${harnessUrl}/runs`;
 const assistantUrl = '/api/assistant';
 const previewRefreshUrl = '/api/auth/preview-token';
 
@@ -653,12 +825,14 @@ export function subscribeToToken(listener: () => void) {
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly materialId?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, materialId?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.materialId = materialId;
   }
 }
 
@@ -688,12 +862,13 @@ async function sendRequest(url: string, options?: RequestInit): Promise<Response
         setToken(null);
       }
     }
-    const body: { error?: unknown; message?: unknown; code?: unknown } | null =
+    const body: { error?: unknown; message?: unknown; code?: unknown; materialId?: unknown } | null =
       await response.json().catch(() => null);
     const message = [body?.error, body?.message].find((value): value is string =>
       typeof value === 'string' && value.trim().length > 0);
     const code = typeof body?.code === 'string' ? body.code : undefined;
-    throw new ApiError(message ?? `请求失败（HTTP ${response.status}）`, response.status, code);
+    const materialId = typeof body?.materialId === 'number' ? body.materialId : undefined;
+    throw new ApiError(message ?? `请求失败（HTTP ${response.status}）`, response.status, code, materialId);
   }
 
   return response;
@@ -707,6 +882,44 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export function getSetupStatus(signal?: AbortSignal) {
   return request<SetupStatus>('/api/setup/status', { signal, cache: 'no-store' });
+}
+
+export function getDesktopStatus(signal?: AbortSignal) {
+  return request<DesktopStatus>('/api/desktop/status', { signal, cache: 'no-store' });
+}
+
+export function ensureDesktopSession() {
+  return request<DesktopSessionResponse>('/api/desktop/session', {
+    method: 'POST',
+    cache: 'no-store',
+  });
+}
+
+export function claimDesktopTrial() {
+  return request<DesktopTrialClaimResponse>('/api/desktop/trial/claim', {
+    method: 'POST',
+    cache: 'no-store',
+  });
+}
+
+export function applyDesktopPresetKey(payload: DesktopApplyKeyPayload) {
+  return request<DesktopStatus>('/api/desktop/models/apply-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getDesktopFfmpegStatus(signal?: AbortSignal) {
+  return request<FfmpegStatus>('/api/desktop/ffmpeg/status', { signal, cache: 'no-store' });
+}
+
+export function installDesktopFfmpeg() {
+  return request<FfmpegStatus>('/api/desktop/ffmpeg/install', { method: 'POST' });
+}
+
+export function completeDesktopOnboarding() {
+  return request<DesktopStatus>('/api/desktop/complete', { method: 'POST' });
 }
 
 export async function initializeSystem(payload: SetupInitializePayload) {
@@ -986,6 +1199,28 @@ export function getMaterialPageText(materialId: number, page: number, signal?: A
   return request<PageText>(`/api/materials/${materialId}/pages/${page}/text${query}`, { signal, cache: 'no-store' });
 }
 
+export interface MaterialAsset {
+  objectKey: string;
+  filename: string;
+  width?: number | null;
+  height?: number | null;
+  sizeBytes?: number | null;
+  lineNo?: number | null;
+  section?: string | null;
+  anchorText?: string | null;
+  ocrText?: string | null;
+  ocrStatus?: string | null;
+}
+
+export interface AssetOcrResult {
+  materialId: number;
+  recognized: number;
+  skipped: number;
+  failed: number;
+  remaining: number;
+  total: number;
+}
+
 // Markdown 材料没有页面图，直接取正文渲染。
 export async function getMaterialMarkdown(materialId: number, signal?: AbortSignal) {
   const token = getPreviewToken();
@@ -994,15 +1229,44 @@ export async function getMaterialMarkdown(materialId: number, signal?: AbortSign
   return response.text();
 }
 
+export function listMaterialAssets(materialId: number, signal?: AbortSignal) {
+  return request<MaterialAsset[]>(`/api/materials/${materialId}/assets`, { signal, cache: 'no-store' });
+}
+
+export function ocrMaterialAssets(
+  materialId: number,
+  options?: { maxImages?: number; filename?: string; force?: boolean; retryFailed?: boolean },
+  signal?: AbortSignal,
+) {
+  return request<AssetOcrResult>(`/api/materials/${materialId}/assets/ocr`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options ?? {}),
+    signal,
+  });
+}
+
 export function listMaterials(signal?: AbortSignal) {
   return request<Material[]>('/api/materials', { signal });
 }
 
-export function createMaterial(type: MaterialType, title: string) {
+export function createMaterial(type: MaterialType, title: string, ocrPagesSpec?: string | null) {
+  const spec = ocrPagesSpec?.trim();
+  const body: { type: MaterialType; title: string; ocrPagesSpec?: string } = { type, title };
+  if (spec) body.ocrPagesSpec = spec;
   return request<Material>('/api/materials', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type, title }),
+    body: JSON.stringify(body),
+  });
+}
+
+export function ocrMaterialPages(materialId: number, pagesSpec: string, signal?: AbortSignal) {
+  return request<OcrPagesResult>(`/api/materials/${materialId}/ocr-pages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pagesSpec }),
+    signal,
   });
 }
 
@@ -1024,6 +1288,14 @@ export function regenerateVideoSummary(materialId: number, signal?: AbortSignal)
   return request<VideoSummary>(`/api/materials/${materialId}/summary/regenerate`, { method: 'POST', signal });
 }
 
+export function getVideoEmphasis(materialId: number, signal?: AbortSignal) {
+  return request<VideoEmphasis>(`/api/materials/${materialId}/emphasis`, { signal });
+}
+
+export function regenerateVideoEmphasis(materialId: number, signal?: AbortSignal) {
+  return request<VideoEmphasis>(`/api/materials/${materialId}/emphasis/regenerate`, { method: 'POST', signal });
+}
+
 export function prepareMaterial(materialId: number) {
   return request<Material>(`/api/materials/${materialId}/prepare`, { method: 'POST' });
 }
@@ -1033,6 +1305,29 @@ export function importVideoFromUrl(url: string, title: string) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, title }),
+  });
+}
+
+export function importLocalVideoPath(path: string, title?: string) {
+  const body: { path: string; title?: string } = { path };
+  const trimmedTitle = title?.trim();
+  if (trimmedTitle) body.title = trimmedTitle;
+  return request<Material>('/api/materials/local-video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export function importLocalFilePath(path: string, type?: MaterialType, title?: string) {
+  const body: { path: string; type?: MaterialType; title?: string } = { path };
+  if (type) body.type = type;
+  const trimmedTitle = title?.trim();
+  if (trimmedTitle) body.title = trimmedTitle;
+  return request<Material>('/api/materials/local-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
 }
 
@@ -1211,12 +1506,63 @@ export function listNotes(signal?: AbortSignal): Promise<NoteSummary[]> {
   return request<NoteSummary[]>(runsUrl, { signal });
 }
 
+export function loadSamplePack(): Promise<NoteSummary> {
+  return request<NoteSummary>(`${harnessUrl}/sample`, { method: 'POST' });
+}
+
 export function getRun(runId: string, signal?: AbortSignal) {
   return request<RunView>(`${runsUrl}/${encodeURIComponent(runId)}`, { signal });
 }
 
 export function getPack(runId: string, signal?: AbortSignal) {
   return request<PackView>(`${runsUrl}/${encodeURIComponent(runId)}/pack`, { signal });
+}
+
+export function getStudyProgress(runId: string, signal?: AbortSignal) {
+  return request<StudyProgressView>(`${runsUrl}/${encodeURIComponent(runId)}/progress`, { signal, cache: 'no-store' });
+}
+
+export function setPointMastery(runId: string, pointId: number, mastered: boolean) {
+  return request<PointMasteryResult>(`${runsUrl}/${encodeURIComponent(runId)}/points/${pointId}/mastery`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mastered }),
+  });
+}
+
+export function getFlashcardProgress(runId: string, signal?: AbortSignal): Promise<FlashcardProgressList> {
+  return request<FlashcardProgressList>(`${runsUrl}/${encodeURIComponent(runId)}/flashcards/progress`, {
+    signal,
+    cache: 'no-store',
+  });
+}
+
+export function saveFlashcardProgress(
+  runId: string,
+  cardKey: string,
+  intervalTag: FlashcardInterval,
+): Promise<FlashcardSaveResult> {
+  return request<FlashcardSaveResult>(`${runsUrl}/${encodeURIComponent(runId)}/flashcards/progress`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cardKey, intervalTag }),
+  });
+}
+
+export function reorganizePack(runId: string, signal?: AbortSignal) {
+  return request<PackView>(`${runsUrl}/${encodeURIComponent(runId)}/reorganize`, {
+    method: 'POST',
+    signal,
+  });
+}
+
+export function refreshPackExamFrequency(runId: string, materialIds?: number[], signal?: AbortSignal) {
+  return request<PackView>(`${runsUrl}/${encodeURIComponent(runId)}/exam-frequency/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ materialIds: materialIds ?? [] }),
+    signal,
+  });
 }
 
 export function askAssistant(runId: string, message: string, sessionId?: string, signal?: AbortSignal) {
@@ -1411,6 +1757,21 @@ export function deleteAssistantSession(runId: string, sessionId: string): Promis
   );
 }
 
+export function branchConversation(
+  sessionId: string,
+  messageId: number,
+  runId?: string | null,
+): Promise<AssistantSessionDetail> {
+  const url = runId
+    ? `${runsUrl}/${encodeURIComponent(runId)}/assistant/sessions/${encodeURIComponent(sessionId)}/branch`
+    : `${assistantUrl}/sessions/${encodeURIComponent(sessionId)}/branch`;
+  return request<AssistantSessionDetail>(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messageId }),
+  });
+}
+
 export function supplementPoint(runId: string, pointId: number, mode: SupplementMode, signal?: AbortSignal) {
   return request<PointSupplement>(`${runsUrl}/${encodeURIComponent(runId)}/points/${pointId}/supplement`, {
     method: 'POST',
@@ -1451,6 +1812,22 @@ export function getPaperPair(runId: string, paperId: number, signal?: AbortSigna
   return request<PaperPair>(`${runsUrl}/${encodeURIComponent(runId)}/papers/${paperId}`, { signal, cache: 'no-store' });
 }
 
+export function generateQuestionVariant(
+  runId: string,
+  paperId: number,
+  questionNo: number,
+  previousStems?: string[],
+): Promise<VariantQuestionView> {
+  return request<VariantQuestionView>(
+    `${runsUrl}/${encodeURIComponent(runId)}/papers/${paperId}/questions/${questionNo}/variant`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previousStems: previousStems ?? [] }),
+    },
+  );
+}
+
 export function submitAttempt(
   runId: string,
   paperId: number,
@@ -1469,6 +1846,13 @@ export function getDiagnosis(runId: string, signal?: AbortSignal): Promise<Diagn
 
 export function getAttemptDiagnosis(runId: string, attemptId: number, signal?: AbortSignal): Promise<Diagnosis> {
   return request<Diagnosis>(`${runsUrl}/${encodeURIComponent(runId)}/attempts/${attemptId}`, { signal, cache: 'no-store' });
+}
+
+export function recognizeQuestionImages(materialId: number, questionId: number, signal?: AbortSignal) {
+  return request<{ questionId: number; recognizedImages: number; skippedImages: number }>(
+    `/api/materials/${materialId}/questions/${questionId}/ocr-images`,
+    { method: 'POST', signal },
+  );
 }
 
 export function listQuestions(materialId: number, signal?: AbortSignal) {

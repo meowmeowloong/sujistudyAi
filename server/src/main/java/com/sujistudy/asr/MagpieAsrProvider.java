@@ -99,7 +99,7 @@ public class MagpieAsrProvider implements AsrProvider {
                              @Value("${SUJISTUDY_ASR_BASE_URL:}") String baseUrl,
                              @Value("${SUJISTUDY_ASR_API_KEY:}") String apiKey,
                              @Value("${SUJISTUDY_ASR_MODEL:}") String model,
-                             @Value("${SUJISTUDY_ASR_CONCURRENCY:4}") int concurrency,
+                             @Value("${SUJISTUDY_ASR_CONCURRENCY:8}") int concurrency,
                              @Value("${SUJISTUDY_ASR_MODE:auto}") String mode,
                              @Value("${SUJISTUDY_ASR_TIMEOUT_SECONDS:300}") int timeoutSeconds,
                              LlmConfigService configs,
@@ -171,18 +171,27 @@ public class MagpieAsrProvider implements AsrProvider {
                 return submitUtterances(config, utterances, endpoint, first, fileLock, pending).get();
             }
 
-            List<Future<Recognition>> responses = new ArrayList<>();
-            for (Chunk chunk : chunks) {
-                responses.add(submitRecognition(config, chunk.file(), endpoint, first, fileLock, pending));
-            }
+            ModelEndpoint shapeKey = new ModelEndpoint(endpointKey, endpoint);
+            Boolean knownHasSegments = responseShapes.get(shapeKey);
             List<SegmentResults> results = new ArrayList<>();
-            for (int i = 0; i < chunks.size(); i++) {
-                Chunk chunk = chunks.get(i);
-                Recognition response = responses.get(i).get();
-                if (response.hasSegments()) {
-                    results.add(() -> modelSegments(chunk, response));
-                } else {
+            if (Boolean.FALSE.equals(knownHasSegments)) {
+                for (Chunk chunk : chunks) {
                     results.add(submitUtterances(config, chunk.utterances(), endpoint, null, fileLock, pending));
+                }
+            } else if (Boolean.TRUE.equals(knownHasSegments)) {
+                results.addAll(transcribeChunks(config, chunks, endpoint, first, fileLock, pending));
+            } else {
+                Chunk firstChunk = chunks.get(0);
+                Recognition firstResponse = submitRecognition(config, firstChunk.file(), endpoint, first, fileLock, pending).get();
+                if (firstResponse.hasSegments()) {
+                    results.add(() -> modelSegments(firstChunk, firstResponse));
+                    if (chunks.size() > 1) {
+                        results.addAll(transcribeChunks(config, chunks.subList(1, chunks.size()), endpoint, null, fileLock, pending));
+                    }
+                } else {
+                    for (Chunk chunk : chunks) {
+                        results.add(submitUtterances(config, chunk.utterances(), endpoint, null, fileLock, pending));
+                    }
                 }
             }
             List<AsrSegment> segments = new ArrayList<>();
@@ -206,6 +215,27 @@ public class MagpieAsrProvider implements AsrProvider {
                 deleteWorkDir(workDir);
             }
         }
+    }
+
+    private List<SegmentResults> transcribeChunks(Config config, List<Chunk> chunks, Endpoint endpoint,
+                                                  FirstRecognition first, Object fileLock, List<Future<?>> pending) {
+        List<Future<Recognition>> responses = new ArrayList<>();
+        for (Chunk chunk : chunks) {
+            responses.add(submitRecognition(config, chunk.file(), endpoint, first, fileLock, pending));
+        }
+        List<SegmentResults> results = new ArrayList<>();
+        for (int i = 0; i < chunks.size(); i++) {
+            Chunk chunk = chunks.get(i);
+            Future<Recognition> responseFuture = responses.get(i);
+            results.add(() -> {
+                Recognition response = responseFuture.get();
+                if (response.hasSegments()) {
+                    return modelSegments(chunk, response);
+                }
+                return submitUtterances(config, chunk.utterances(), endpoint, null, fileLock, pending).get();
+            });
+        }
+        return results;
     }
 
     private ResolvedConfig currentConfig() {

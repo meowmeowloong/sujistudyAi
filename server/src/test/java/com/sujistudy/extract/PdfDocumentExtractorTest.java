@@ -11,6 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -31,6 +32,23 @@ class PdfDocumentExtractorTest {
         assertThat(blocks).hasSizeGreaterThanOrEqualTo(2);
         assertThat(blocks).extracting(ExtractedBlock::pageNo).contains(1, 2);
         assertThat(blocks).extracting(ExtractedBlock::text).contains("First page", "Second page");
+    }
+
+    @Test
+    void extractsPerPageTextsIncludingBlankPages() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PDDocument document = new PDDocument()) {
+            addPage(document, "First page");
+            document.addPage(new PDPage());
+            document.save(bytes);
+        }
+
+        Map<Integer, String> pageTexts = new PdfDocumentExtractor().extractPageTexts(
+                new ByteArrayInputStream(bytes.toByteArray()));
+
+        assertThat(pageTexts).containsKeys(1, 2);
+        assertThat(pageTexts.get(1)).contains("First page");
+        assertThat(pageTexts.get(2)).isBlank();
     }
 
     private void addPage(PDDocument document, String text) throws IOException {

@@ -279,7 +279,7 @@ describe('模型设置', () => {
     fireEvent.click(screen.getByRole('option', { name: '硅基流动（SiliconFlow）' }));
     expect(screen.getByLabelText('模型地址')).toHaveValue('https://api.siliconflow.cn/v1');
     expect(modelInput()).toHaveValue('Qwen/Qwen2.5-72B-Instruct');
-    expect(screen.getByRole('link', { name: '获取 Key' })).toHaveAttribute('href', 'https://cloud.siliconflow.cn/account/ak');
+    expect(screen.getByRole('link', { name: '获取 Key' })).toHaveAttribute('href', 'https://cloud.siliconflow.cn/i/HJEAkClz');
 
     const keyInput = screen.getByLabelText('API Key');
     expect(keyInput).toHaveAttribute('type', 'password');
@@ -327,5 +327,89 @@ describe('模型设置', () => {
     render(<ModelSettings open initialSlot="ocr" quotaLimit={20} onDismiss={() => {}} />);
     expect(await screen.findByRole('tab', { name: '视觉识别' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('button', { name: /高级能力/ })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('desktop 模式展示桌面模型快捷配置与依赖，并支持领取体验与一键安装 FFmpeg', async () => {
+    const baseStatus = {
+      deployMode: 'desktop',
+      dataDir: 'C:\\Users\\34321\\SujiStudyAI',
+      onboardingCompleted: false,
+      usingTrialGateway: false,
+      trialGatewayConfigured: true,
+      trialGatewayUrl: 'https://trial.example',
+      trialRemainingUnits: 0,
+      trialLimitUnits: 10,
+      machineCodeHash: 'a'.repeat(64),
+      modelsConfigured: false,
+      ffmpeg: {
+        available: false,
+        installing: false,
+        downloadConfigured: true,
+        progressPercent: 0,
+        downloadProgressPercent: 0,
+        phase: 'IDLE',
+        lastError: null,
+        ffmpeg: { available: false, source: 'missing', path: null, version: null },
+        ffprobe: { available: false, source: 'missing', path: null, version: null },
+      },
+    };
+    const readyFfmpeg = {
+      ...baseStatus.ffmpeg,
+      available: true,
+      phase: 'DONE',
+      ffmpeg: { available: true, source: 'private-bin', path: 'C:\\bin\\ffmpeg.exe', version: 'ffmpeg 7.0' },
+      ffprobe: { available: true, source: 'private-bin', path: 'C:\\bin\\ffprobe.exe', version: 'ffprobe 7.0' },
+    };
+    let trialClaimed = false;
+    fetchMock.mockImplementation(async (input) => {
+      const requestUrl = typeof input === 'string' ? input : input.toString();
+      if (requestUrl === url) {
+        return reply(trialClaimed ? config({ chat, asr, ocr, embedding }) : config());
+      }
+      if (requestUrl === '/api/desktop/status') return reply(baseStatus);
+      if (requestUrl === '/api/desktop/trial/claim') {
+        trialClaimed = true;
+        return reply({
+          claimed: true,
+          remainingUnits: 8,
+          limitUnits: 10,
+          expiresAt: '2027-01-01T00:00:00Z',
+          guides: [],
+          usingTrialGateway: true,
+          modelsConfigured: true,
+          onboardingCompleted: false,
+          status: { ...baseStatus, usingTrialGateway: true, modelsConfigured: true, trialRemainingUnits: 8 },
+        });
+      }
+      if (requestUrl === '/api/desktop/ffmpeg/install') return reply(readyFfmpeg);
+      return new Response(JSON.stringify({}), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const onConfigChanged = vi.fn();
+    render(<ModelSettings open deployMode="desktop" quotaLimit={20}
+      onDismiss={vi.fn()} onConfigChanged={onConfigChanged} />);
+
+    expect(await screen.findByText('桌面模型快捷配置与依赖')).toBeVisible();
+    expect(await screen.findByText('FFmpeg 未就绪')).toBeVisible();
+    const siliconLink = screen.getByRole('link', { name: '硅基流动免费额度' });
+    expect(siliconLink).toHaveAttribute('href', 'https://cloud.siliconflow.cn/i/HJEAkClz');
+    expect(siliconLink).toHaveAttribute('target', '_blank');
+    const bigmodelLink = screen.getByRole('link', { name: '智谱 AI 免费额度' });
+    expect(bigmodelLink).toHaveAttribute('href', 'https://www.bigmodel.cn/invite?icode=aMyt%2BDprP9b1VdaQmZMFfJmwcr074zMJTpgMb8zZZvg%3D');
+    expect(bigmodelLink).toHaveAttribute('rel', 'noreferrer');
+    fireEvent.click(screen.getByRole('button', { name: /高级能力/ }));
+    expect(tab('视觉识别')).toHaveTextContent('系统默认');
+
+    fireEvent.click(screen.getByRole('button', { name: '一键领取免费体验' }));
+    expect(await screen.findByText(/已领取免费体验额度：剩余 8 ／ 10/)).toBeVisible();
+    expect(screen.getByText(/当前使用公益体验网关 · 剩余 8 ／ 10/)).toBeVisible();
+    await waitFor(() => expect(tab('视觉识别')).toHaveTextContent('已自定义'));
+    expect(tab('文本对话')).toHaveTextContent('已自定义');
+    expect(onConfigChanged).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: '一键安装 FFmpeg' }));
+    expect(await screen.findByText('FFmpeg 已就绪')).toBeVisible();
   });
 });

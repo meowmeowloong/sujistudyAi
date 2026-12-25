@@ -15,6 +15,10 @@
   <br />
   <a href="https://sujistudy.kooooong.online/"><strong>线上演示（HTTPS）</strong></a>
   ·
+  <a href="https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.18/SujiStudyAI-Setup-1.0.18.exe"><strong>Windows 桌面端下载（v1.0.18）</strong></a>
+  ·
+  <a href="https://github.com/meowmeowloong/sujistudyAi/releases">全部版本</a>
+  ·
   <a href="#getting-started">快速开始</a>
   ·
   <a href="#architecture">系统架构</a>
@@ -97,6 +101,8 @@
 - **批量上传与双端零中转交付**：支持长音视频、PDF、PPTX、DOCX、Markdown、纯文本、图片和含 Markdown 的 ZIP 压缩包。支持 MinIO 短效预签名分片并发直传（未启用时自动平滑回退后端中转）与 SHA-256 文件指纹强校验防误续传（409 拦截），合并阶段以 MinIO `listParts` 真实分片与配额复检为准。刚上传的视频可在同一页面通过本地 `ObjectURL` 播放，刷新后云端由 Nginx 通过 `X-Accel-Redirect` 直连 MinIO 响应 206 Range。
 - **视频处理**支持并发 ASR（静音切分转写）、MAD + dHash 动态去重抽帧与视觉／Tesseract 双实现 OCR。
 - **本地版学在吉大选课与并发导入**：本地形态支持学在吉大账密直登与智慧吉大微信扫码登录，浏览学期／课程／录播（含双机位选择与官方 WebVTT 字幕按需跳过转写），采用 Range 并发流式拉取并边下边传 MinIO。
+- **Windows 桌面端免登录与零拷贝引用**：内置 Electron 33 壳与 `jlink` 裁剪 JRE，采用 SQLite WAL 单文件、本地存储与 Apache Lucene 9 混合检索（免装 MySQL／Redis／RabbitMQ／MinIO／Qdrant）；支持视频、PDF、PPT/PPTX、DOC/DOCX、MD、TXT、图片与含 `.md` 的 `.zip` 压缩包免拷贝直接引用本机路径；自带脱敏离线示例包，并可一键领取公益体验额度或填入自有 API Key／Magpie。
+- **内嵌图片预览、批量 OCR 与全链路入库**：Markdown 压缩包支持自动拆分、内容哈希去重、同材料安全图片预览、一键全量分批 OCR（带进度条、暂停与失败重试）；识别结果保留原文位置锚点并接入向量检索、二元组兜底、复习笔记采集、题库抽题、考频统计与模拟卷出题。
 - **Qdrant 双路混合检索与受控助手／MCP**：Qdrant 同时维护 `bge-m3` 1024 维稠密向量与类 BM25 稀疏向量（`modifier: idf`），通过 `/points/query` 并发双路召回、原生 RRF 融合与对数长度归一化重排，索引加按 `materialId` 细粒度锁并在故障时回退二元组词法检索。**AI 流式助手**支持浮窗、整页和左侧会话入口，超 12 轮自动异步摘要压缩、支持显式确认学习偏好与近 30 天薄弱点画像，工具按只读取证（`search_material_evidence`、`get_weak_points`）与受控写操作（`generate_mock_paper`、`grade_mock_attempt`）分层，并对外暴露复用鉴权的轻量只读 `/api/mcp` JSON-RPC 2.0 端点。
 - **材料库／复习笔记双视图**支持分组折叠、失败材料清理、视频总结悬浮预览、浅色／深色主题与本地历史恢复。`local` 形态支持校内导入，`cloud` 形态支持高校邮箱注册策略、可选验证码和管理后台。
 - **云端管理后台**支持全局模型、每日额度、用户额度覆盖、清零今日用量、账号状态、强制下线和操作审计。登录按账号与客户端地址限流，问答、材料预处理及模拟卷提交有频次限制，流式问答还有并发限制。
@@ -200,6 +206,14 @@ flowchart LR
 <a id="getting-started"></a>
 
 ## 快速开始
+
+- **桌面端安装包（Windows x64，推荐个人使用）**：直接前往 [GitHub Releases（v1.0.18）](https://github.com/meowmeowloong/sujistudyAi/releases/download/v1.0.18/SujiStudyAI-Setup-1.0.18.exe) 下载 `SujiStudyAI-Setup-1.0.18.exe` 安装运行。
+  - **免部署**：内置裁剪 JRE、SQLite 单文件、本地存储与 Lucene 9，打开即可使用，支持离线示例包与免拷贝引用本地视频、PDF、PPT/PPTX、DOC/DOCX、MD、图片及含 `.md` 的 `.zip` 压缩包（≤ 100 MB、≤ 1,000 条目）。
+  - **首次运行提示**：安装包暂未配置代码签名证书，Windows 弹出 SmartScreen「Windows 已保护你的电脑」时，依次选择「更多信息 → 仍要运行」。
+  - **模型配置**：可一键领取公益体验额度，也可填入硅基流动／智谱／DeepSeek 或本地 Magpie 的 OpenAI 兼容 API Key。
+  - **本地开发预览**：在 `desktop/` 目录执行 `npm run dev`（或跳过构建 `npm run dev:fast`）可直接读取 `server/target/` 与 `client/dist/` 启动桌面壳，免去反复 `jlink` 与打包安装。
+
+下面的 Docker Compose 流程面向服务端或本地完整集群部署：
 
 <a id="prerequisites"></a>
 
@@ -480,6 +494,8 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 │   │   ├── supplement/                     # 材料不足时的考点 AI 补充
 │   │   └── videoimport/                    # 校内视频直链并发下载与导入
 │   └── src/main/resources/db/migration/    # Flyway SQL 迁移脚本（V1 至 V32）
+├── desktop/                                # Electron 33 桌面壳、dev-desktop 直启脚本与 NSIS 打包脚本
+├── trial-gateway/                          # 轻量公益体验转发网关（Node.js + SQLite）
 ├── infra/                                  # Redis、RabbitMQ、MinIO、Qdrant Compose 配置
 ├── scripts/                                # 密钥初始化、验证、备份、巡检与 MinerU 启停
 └── tools/mineru/                           # MinerU 侧车运行工作目录
@@ -546,7 +562,11 @@ docker compose -f docker-compose.yml -f ../infra/docker-compose.backend.yml up -
 - [x] 腾讯云同步部署与生产端到端验收（M36）
 - [x] 管理员自改密会话续接、上传刷新续传与中文 ZIP、Markdown 自动解析（M36.1）
 - [x] 助手三态与出题改卷 Tool Calling、Harness 断点续跑与主备降级及 Trace、Qdrant 原生双路混合检索与 36 题四路消融离线评测门禁、上下文异步压缩与受控学习画像、轻量只读 MCP Server、MinIO 预签名分片直传与 SHA-256 续传校验（M48–M53）
-- [ ] 通用 ZIP 内容识别与解析（待评估）
+- [x] 视频课堂口头重点提炼、真题考频统计、扫描版 PDF 选页码识别与分类型上传面板（M54–M56）
+- [x] Electron 桌面端、SQLite 单文件、Lucene 9 检索、公益体验网关、三栏讲义／Markmap 导图／闪卡重练／分支对话与离线示例包（M57–M67）
+- [x] 公益体验网关上线、全类型免拷贝引用、多材料全量编排覆盖、目录整理、统一 `.zip` 格式标签、内嵌图片安全预览与批量 OCR 全链路接入（M68–M79）
+- [x] 桌面端开发模式直启（`npm run dev`）与 `PackService` 考频重算移出长事务修复（M79）
+- [ ] 通用 ZIP 内容识别与解析（纯 PDF／DOCX／视频包，待评估）
 - [ ] AI 材料类型建议与人工确认（待评估）
 - [ ] 课程论坛与资料分享（后续演进）
 

@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, createConversation, deleteConversation, getConversation, listConversations, streamAssistantChat } from '../api';
+import {
+  ApiError,
+  branchConversation,
+  createConversation,
+  deleteConversation,
+  getConversation,
+  listConversations,
+  streamAssistantChat,
+} from '../api';
 import type { AssistantReply, AssistantSessionDetail, AssistantSessionSummary, AssistantToolEvent } from '../api';
 import { useToast } from '../components/Toast';
 
@@ -8,6 +16,8 @@ type Context = { runId: string | null; runTitle: string | null };
 type Exchange = { question?: string; reply?: AssistantReply; tools?: AssistantToolEvent[] };
 type Conversation = Context & {
   sessionId: string | null;
+  parentSessionId?: string | null;
+  branchUpToMsgId?: number | null;
   exchanges: Exchange[] | null;
   failed: boolean;
 };
@@ -16,17 +26,21 @@ type WriteRequest = { controller: AbortController; question?: string; draft?: st
 
 const general: Context = { runId: null, runTitle: null };
 
-function pendingConversation(sessionId: string | null, context: Context = general): Conversation {
-  return { ...context, sessionId, exchanges: sessionId ? null : [], failed: false };
+function pendingConversation(
+  sessionId: string | null,
+  context: Context = general,
+  meta?: Pick<Conversation, 'parentSessionId' | 'branchUpToMsgId'>,
+): Conversation {
+  return { ...context, ...meta, sessionId, exchanges: sessionId ? null : [], failed: false };
 }
 
 function readConversation(detail: AssistantSessionDetail, context: Context): Conversation {
   const exchanges: Exchange[] = [];
-  for (const { role, content, citations, tools } of detail.messages) {
+  for (const { id, role, content, citations, tools } of detail.messages) {
     if (role === 'user') {
       exchanges.push({ question: content });
     } else if (role === 'assistant') {
-      const reply = { sessionId: detail.sessionId, answer: content, citations: citations ?? [], tools };
+      const reply = { sessionId: detail.sessionId, messageId: id, answer: content, citations: citations ?? [], tools };
       const preceding = exchanges.at(-1);
       if (preceding?.question !== undefined && !preceding.reply) preceding.reply = reply;
       else exchanges.push({ reply });
@@ -36,6 +50,8 @@ function readConversation(detail: AssistantSessionDetail, context: Context): Con
     sessionId: detail.sessionId,
     runId: detail.runId === undefined ? context.runId : detail.runId,
     runTitle: detail.runTitle ?? context.runTitle,
+    parentSessionId: detail.parentSessionId ?? null,
+    branchUpToMsgId: detail.branchUpToMsgId ?? null,
     exchanges,
     failed: false,
   };
@@ -45,7 +61,10 @@ function summarize(detail: AssistantSessionDetail, conversation: Conversation): 
   const { sessionId, title, createdAt, updatedAt, messages } = detail;
   return {
     sessionId, title, createdAt, updatedAt,
-    runId: conversation.runId, runTitle: conversation.runTitle, messageCount: messages.length,
+    runId: conversation.runId, runTitle: conversation.runTitle,
+    parentSessionId: detail.parentSessionId ?? conversation.parentSessionId ?? null,
+    branchUpToMsgId: detail.branchUpToMsgId ?? conversation.branchUpToMsgId ?? null,
+    messageCount: messages.length,
   };
 }
 
@@ -67,6 +86,7 @@ const initialState = {
   live: null as LiveTurn | null,
   stopped: false,
   creating: false,
+  branching: false,
   deleting: null as string | null,
   loadingSessions: false,
 };
@@ -80,6 +100,7 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
   const listRequest = useRef<AbortController | null>(null);
   const removed = useRef(new Set<string>());
   const writer = useRef<WriteRequest | null>(null);
+  const branching = useRef(false);
   const deletion = useRef<{ sessionId: string; controller: AbortController } | null>(null);
   const notify = useToast();
 
@@ -114,7 +135,11 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
       const summary = current.sessions.find((session) => session.sessionId === sessionId);
       const context = binding ?? { runId: summary?.runId ?? null, runTitle: summary?.runTitle ?? null };
       return {
-        ...current, active: pendingConversation(sessionId, context),
+        ...current,
+        active: pendingConversation(sessionId, context, {
+          parentSessionId: summary?.parentSessionId ?? null,
+          branchUpToMsgId: summary?.branchUpToMsgId ?? null,
+        }),
         draft: '', error: '', live: null, stopped: false, creating: false,
       };
     });
@@ -223,7 +248,7 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
   }
 
   async function startNew(binding?: AssistantBinding) {
-    if (deletion.current || state.creating) return;
+    if (deletion.current || state.creating || state.branching || branching.current) return;
     restoreLatest.current = false;
     abortWrite();
     const pending = { controller: new AbortController(), tools: [] };
@@ -246,7 +271,8 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
   async function send(message: string) {
     const question = message.trim();
     const { active } = state;
-    if (!question || writer.current || deletion.current || active.exchanges === null || active.failed) return;
+    if (!question || writer.current || deletion.current || state.branching || branching.current
+      || active.exchanges === null || active.failed) return;
     const pending: WriteRequest = { controller: new AbortController(), question, draft: message, tools: [] };
     writer.current = pending;
     restoreLatest.current = false;
@@ -278,6 +304,8 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
           title: existing?.messageCount ? existing.title : title,
           runId: current.active.runId,
           runTitle: current.active.runTitle,
+          parentSessionId: current.active.parentSessionId ?? existing?.parentSessionId ?? null,
+          branchUpToMsgId: current.active.branchUpToMsgId ?? existing?.branchUpToMsgId ?? null,
           messageCount: (existing?.messageCount ?? 0) + 2,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
@@ -287,7 +315,10 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
           sessions: [updated, ...current.sessions.filter((session) => session.sessionId !== reply.sessionId)],
           active: {
             ...current.active, sessionId: reply.sessionId,
-            exchanges: [...(current.active.exchanges ?? []), { question, reply: { ...reply, tools } }],
+            exchanges: [...(current.active.exchanges ?? []), {
+              question,
+              reply: { ...reply, messageId: reply.messageId, tools },
+            }],
           },
         };
       });
@@ -311,8 +342,47 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
     }
   }
 
+  async function branchFromMessage(messageId: number): Promise<AssistantSessionDetail | null> {
+    const origin = state.active;
+    const sessionId = origin.sessionId;
+    if (!sessionId || state.branching || branching.current || state.creating || !!state.deleting || !!writer.current) {
+      return null;
+    }
+    branching.current = true;
+    restoreLatest.current = false;
+    setState((current) => ({ ...current, branching: true, error: '' }));
+    try {
+      const detail = await branchConversation(sessionId, messageId, origin.runId);
+      if (selection.current !== sessionId) {
+        setState((current) => ({ ...current, branching: false }));
+        return null;
+      }
+      const nextActive = readConversation(detail, origin);
+      selection.current = detail.sessionId;
+      setState((current) => ({
+        ...current,
+        branching: false,
+        active: nextActive,
+        sessions: [
+          summarize(detail, nextActive),
+          ...current.sessions.filter((session) => session.sessionId !== detail.sessionId),
+        ],
+      }));
+      onSessionChanged(detail.sessionId);
+      notify('已从该消息创建分支对话。', 'success');
+      return detail;
+    } catch (cause) {
+      const message = failure(cause, '没有创建分支对话，请重试。');
+      setState((current) => ({ ...current, branching: false, error: message }));
+      notify(message, 'error');
+      return null;
+    } finally {
+      branching.current = false;
+    }
+  }
+
   async function remove(sessionId: string) {
-    if (writer.current || deletion.current || state.active.exchanges === null) return;
+    if (writer.current || deletion.current || state.branching || branching.current || state.active.exchanges === null) return;
     const controller = new AbortController();
     const operation = { sessionId, controller };
     deletion.current = operation;
@@ -338,7 +408,7 @@ export function useAssistant(onSessionChanged: (sessionId: string | null) => voi
     }
   }
 
-  return { ...state, activate, select, updateDraft, prepareDraft, startNew, send, stop, remove };
+  return { ...state, activate, select, updateDraft, prepareDraft, startNew, send, stop, remove, branchFromMessage };
 }
 
 export type AssistantState = ReturnType<typeof useAssistant>;

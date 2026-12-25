@@ -12,9 +12,13 @@ function lineBounds(source: string, start: number, end: number) {
 
 function displayMath(source: string, start: number, end: number, math: string) {
   const [lineStart, lineEnd] = lineBounds(source, start, end);
-  const before = source.slice(lineStart, start).trim() ? '\n\n' : '';
-  const after = source.slice(end, lineEnd).trim() ? '\n\n' : '';
-  return `${before}$$\n${math}\n$$${after}`;
+  const leading = source.slice(lineStart, start);
+  const trailing = source.slice(end, lineEnd);
+  const indent = /^[ \t]*(?:>[ \t]*)*$/.test(leading) ? leading : '';
+  const before = leading.trim() && !indent ? '\n\n' : '';
+  const after = trailing.trim() ? '\n\n' : '';
+  const indentedMath = math.split(/\r?\n/).map((line) => `${indent}${line.trimStart()}`).join('\n');
+  return `${before}$$\n${indentedMath}\n${indent}$$${after}`;
 }
 
 export function normalizeMath(source: string) {

@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, Copy, History, Trash2 } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, Copy, History, List, Trash2 } from 'lucide-react';
 import { copyText } from '../lib/clipboard';
 import type { RecentRun } from '../lib/storage';
 import { useToast } from './Toast';
@@ -11,13 +11,18 @@ type Props = {
   compact?: boolean;
   onOpen: (id: string) => void;
   onRemove: (id: string) => void;
+  onBackToList?: () => void;
+  onOpenHistory?: () => void;
+  removableIds?: Set<string>;
 };
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-export default function ReviewHistory({ items, activeId, disabled, compact, onOpen, onRemove }: Props) {
+export default function ReviewHistory({
+  items, activeId, disabled, compact, onOpen, onRemove, onBackToList, onOpenHistory, removableIds,
+}: Props) {
   const titleId = useId();
   const inputId = useId();
   const disclosure = useRef<HTMLDetailsElement>(null);
@@ -51,8 +56,8 @@ export default function ReviewHistory({ items, activeId, disabled, compact, onOp
           </time></span>
           <ArrowUpRight size={15} aria-hidden="true" />
         </button>
-        <button type="button" className="icon-button quiet" aria-label={`移除「${title}」的本地记录`}
-          title="移除本地记录" onClick={() => onRemove(runId)}><Trash2 size={15} aria-hidden="true" /></button>
+        {(!removableIds || removableIds.has(runId)) && <button type="button" className="icon-button quiet" aria-label={`移除「${title}」的本地记录`}
+          title="移除本地记录" onClick={() => onRemove(runId)}><Trash2 size={15} aria-hidden="true" /></button>}
       </li>)}
     </ul> : <p className="muted">暂无最近记录。</p>}
     <form className="open-run" onSubmit={(event) => {
@@ -70,10 +75,15 @@ export default function ReviewHistory({ items, activeId, disabled, compact, onOp
   </>;
 
   if (compact) return <div className="history-tools">
+    {onBackToList && <button type="button" className="quiet button-small" disabled={disabled} onClick={onBackToList}>
+      <List size={15} aria-hidden="true" />全部笔记
+    </button>}
     {activeId && <button type="button" className="quiet button-small" onClick={() => void copyCurrent()}>
       <Copy size={15} aria-hidden="true" />复制编号
     </button>}
-    <details className="history-disclosure" ref={disclosure}>
+    <details className="history-disclosure" ref={disclosure} onToggle={(event) => {
+      if (event.currentTarget.open) onOpenHistory?.();
+    }}>
       <summary><History size={16} aria-hidden="true" />最近记录<ChevronDown size={13} aria-hidden="true" /></summary>
       <div className="panel history-popover">
         {activeId && <p className="current-run"><code>{activeId}</code></p>}

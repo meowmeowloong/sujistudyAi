@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, getDiagnosis, getPaperGeneration, getPapers, startPaperGeneration, submitAttempt } from '../api';
-import type { Diagnosis, MockQuestion, PaperJobView, PaperPair } from '../api';
+import { ApiError, generateQuestionVariant, getDiagnosis, getPaperGeneration, getPapers, startPaperGeneration, submitAttempt } from '../api';
+import type { Diagnosis, MockQuestion, PaperJobView, PaperPair, VariantQuestionView } from '../api';
 import MockPapers from './MockPapers';
 
 vi.mock('../api', async (importOriginal) => ({
@@ -13,6 +13,7 @@ vi.mock('../api', async (importOriginal) => ({
   getDiagnosis: vi.fn(),
   getPapers: vi.fn(),
   submitAttempt: vi.fn(),
+  generateQuestionVariant: vi.fn(),
 }));
 
 vi.mock('./Toast', () => {
@@ -49,6 +50,18 @@ const diagnosis: Diagnosis = {
   points: [{ pointName: '缓存', total: 1, wrong: 1, accuracy: 0, weak: true, frequent: false }],
 };
 
+const wrongDiagnosis: Diagnosis = {
+  attemptId: 2, createdAt: '2026-12-01T20:20:00', total: 2, correct: 0, accuracy: 0,
+  questions: [
+    { questionNo: 1, pointName: 'TCP', correct: false, reasoning: '选项错误' },
+    { questionNo: 2, pointName: '缓存', correct: false, reasoning: '解释不完整' },
+  ],
+  points: [
+    { pointName: 'TCP', total: 1, wrong: 1, accuracy: 0, weak: true, frequent: false },
+    { pointName: '缓存', total: 1, wrong: 1, accuracy: 0, weak: true, frequent: false },
+  ],
+};
+
 function paperProps() {
   return { runId: 'run-1', active: true, onOpenSettings: vi.fn(), onGenerationSettled: vi.fn() };
 }
@@ -76,6 +89,15 @@ async function pollGeneration() {
 
 async function openBlankPaper() {
   fireEvent.click(await screen.findByRole('button', { name: '留白作答' }));
+}
+
+async function submitWrongObjective() {
+  await openBlankPaper();
+  fireEvent.click(screen.getByRole('radio', { name: /超时/ }));
+  fireEvent.change(screen.getByRole('textbox', { name: '第 2 题作答' }), { target: { value: '不会' } });
+  vi.mocked(submitAttempt).mockResolvedValueOnce(wrongDiagnosis);
+  fireEvent.click(screen.getByRole('button', { name: '提交作答' }));
+  await screen.findByRole('button', { name: '只看错题' });
 }
 
 async function submitKnownDraft() {
@@ -361,5 +383,92 @@ describe('MockPapers', () => {
     } finally {
       unavailable.mockRestore();
     }
+  });
+
+  it('错题可一键生成变式题、核对答案并继续再练一题', async () => {
+    const firstVariant: VariantQuestionView = {
+      variantOfQuestionNo: 1, questionType: '单选', stem: '变式题干：TCP 为什么需要 **三次握手**？',
+      options: ['A. 同步序列号', 'B. 压缩数据'], answer: 'A', steps: '第一步：**SYN**。', source: null,
+    };
+    const secondVariant: VariantQuestionView = {
+      variantOfQuestionNo: 1, questionType: '单选', stem: '变式题干二：第三次握手的作用？',
+      options: ['A. 确认接收', 'B. 关闭连接'], answer: 'A', steps: '发送 **ACK**。', source: null,
+    };
+    let resolveVariant!: (value: VariantQuestionView) => void;
+    const pendingVariant = new Promise<VariantQuestionView>((resolve) => { resolveVariant = resolve; });
+    vi.mocked(generateQuestionVariant).mockReturnValueOnce(pendingVariant).mockResolvedValueOnce(secondVariant);
+    const props = paperProps();
+    render(<MockPapers {...props} />);
+    await submitWrongObjective();
+
+    const card = screen.getByRole('article', { name: '第 1 题' });
+    fireEvent.click(within(card).getByRole('button', { name: '一键出变式题重练' }));
+    expect(generateQuestionVariant).toHaveBeenCalledWith('run-1', 11, 1, []);
+    expect(within(card).getByRole('status')).toHaveTextContent('正在生成变式题…');
+
+    await act(async () => { resolveVariant(firstVariant); });
+    const variantCard = await within(card).findByRole('region', { name: '变式题重练' });
+    expect(within(variantCard).getByText('单选')).toBeVisible();
+    expect(within(variantCard).getByText(/变式题干：TCP 为什么需要/)).toBeVisible();
+    expect(within(variantCard).getByText('三次握手')).toBeVisible();
+    expect(props.onGenerationSettled).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(variantCard).getByRole('radio', { name: /同步序列号/ }));
+    fireEvent.click(within(variantCard).getByRole('button', { name: '核对答案' }));
+    expect(within(variantCard).getByText('回答正确')).toBeVisible();
+    expect(within(variantCard).getByText('参考答案')).toBeVisible();
+    expect(within(variantCard).getByText('解题步骤')).toBeVisible();
+    expect(within(variantCard).getByText('SYN')).toBeVisible();
+
+    fireEvent.click(within(variantCard).getByRole('radio', { name: /压缩数据/ }));
+    expect(within(variantCard).queryByText('回答正确')).toBeNull();
+    fireEvent.click(within(variantCard).getByRole('button', { name: '核对答案' }));
+    expect(within(variantCard).getByText('对照解析巩固')).toBeVisible();
+
+    fireEvent.click(within(variantCard).getByRole('button', { name: '再练一题' }));
+    await waitFor(() => expect(generateQuestionVariant).toHaveBeenLastCalledWith('run-1', 11, 1, [firstVariant.stem]));
+    expect(await within(card).findByText(/变式题干二：第三次握手的作用/)).toBeVisible();
+    expect(props.onGenerationSettled).toHaveBeenCalledTimes(2);
+    expect(within(card).queryByText('对照解析巩固')).toBeNull();
+  });
+
+  it('简答题变式使用文本作答并核对参考答案与解析', async () => {
+    const variant: VariantQuestionView = {
+      variantOfQuestionNo: 2, questionType: '简答', stem: '变式简答：说明 HTTP 缓存的作用。',
+      options: null, answer: '减少重复传输。', steps: '先说明缓存命中。', source: null,
+    };
+    vi.mocked(generateQuestionVariant).mockResolvedValue(variant);
+    render(<MockPapers {...paperProps()} />);
+    await submitWrongObjective();
+
+    const card = screen.getByRole('article', { name: '第 2 题' });
+    fireEvent.click(within(card).getByRole('button', { name: '一键出变式题重练' }));
+    const variantCard = await within(card).findByRole('region', { name: '变式题重练' });
+    expect(within(variantCard).getByText(/变式简答：说明 HTTP 缓存的作用/)).toBeVisible();
+    fireEvent.change(within(variantCard).getByRole('textbox', { name: '变式题作答' }), {
+      target: { value: '减少重复传输。' },
+    });
+    fireEvent.click(within(variantCard).getByRole('button', { name: '核对答案' }));
+    expect(within(variantCard).getByText('参考答案')).toBeVisible();
+    expect(within(variantCard).getByText('先说明缓存命中。')).toBeVisible();
+    expect(within(variantCard).queryByText('回答正确')).toBeNull();
+  });
+
+  it('生成变式题遇到额度限制时提示并可打开设置', async () => {
+    vi.mocked(generateQuestionVariant).mockRejectedValue(
+      new ApiError('今日额度已用完。', 429, 'QUOTA_EXHAUSTED'),
+    );
+    const props = paperProps();
+    render(<MockPapers {...props} />);
+    await submitWrongObjective();
+
+    const card = screen.getByRole('article', { name: '第 2 题' });
+    fireEvent.click(within(card).getByRole('button', { name: '一键出变式题重练' }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent('今日额度已用完。');
+    expect(within(card).getByRole('button', { name: '打开设置' })).toBeVisible();
+    fireEvent.click(within(card).getByRole('button', { name: '打开设置' }));
+    expect(props.onOpenSettings).toHaveBeenCalledOnce();
+    expect(props.onGenerationSettled).toHaveBeenCalledOnce();
+    expect(within(card).queryByRole('region', { name: '变式题重练' })).toBeNull();
   });
 });

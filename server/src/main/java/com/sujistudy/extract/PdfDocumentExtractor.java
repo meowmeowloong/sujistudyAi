@@ -12,6 +12,8 @@ import java.io.InputStream;
 import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 @Component
 public class PdfDocumentExtractor implements DocumentExtractor {
@@ -36,6 +38,24 @@ public class PdfDocumentExtractor implements DocumentExtractor {
             };
             stripper.writeText(document, pageText);
             return new Extraction(blocks, document.getNumberOfPages());
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("无法抽取 PDF，请检查文件是否有效且可读取", exception);
+        }
+    }
+
+    public Map<Integer, String> extractPageTexts(InputStream in) {
+        try (RandomAccessReadBuffer source = new RandomAccessReadBuffer(in);
+             PDDocument document = Loader.loadPDF(source)) {
+            Map<Integer, String> pageTexts = new TreeMap<>();
+            int pageCount = document.getNumberOfPages();
+            for (int pageNo = 1; pageNo <= pageCount; pageNo++) {
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setStartPage(pageNo);
+                stripper.setEndPage(pageNo);
+                String text = stripper.getText(document);
+                pageTexts.put(pageNo, TextNormalizer.normalize(text == null ? "" : text.strip()));
+            }
+            return pageTexts;
         } catch (IOException exception) {
             throw new IllegalArgumentException("无法抽取 PDF，请检查文件是否有效且可读取", exception);
         }

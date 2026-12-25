@@ -3,7 +3,9 @@ package com.sujistudy.harness;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sujistudy.auth.UserContext;
 import com.sujistudy.llm.LlmSupport;
+import com.sujistudy.llm.LlmTraceCollector;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -11,9 +13,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 @Component
 public class WriterAgent implements HarnessAgent {
+    private static final int BATCH_SIZE = 8;
+    private static final int MAX_CONCURRENCY = 2;
+
     private final LlmSupport llmSupport;
 
     public WriterAgent(LlmSupport llmSupport) {
@@ -35,10 +45,14 @@ public class WriterAgent implements HarnessAgent {
         List<ClaimBatch> batches = (List<ClaimBatch>) ctx.getState("batches");
         List<String> pending = (List<String>) ctx.getState("pendingRewrite");
         if (batches == null) {
-            batches = new ArrayList<>();
-            for (int start = 0; start < aligned.size(); start += 8) {
-                List<Map<String, Object>> chunk = aligned.subList(start, Math.min(start + 8, aligned.size()));
-                batches.add(new ClaimBatch("b" + (batches.size() + 1), generate(chunk, false), "PENDING"));
+            List<List<Map<String, Object>>> chunks = new ArrayList<>();
+            for (int start = 0; start < aligned.size(); start += BATCH_SIZE) {
+                chunks.add(aligned.subList(start, Math.min(start + BATCH_SIZE, aligned.size())));
+            }
+            List<List<NoteClaim>> generated = generateChunks(chunks, false);
+            batches = new ArrayList<>(chunks.size());
+            for (int i = 0; i < generated.size(); i++) {
+                batches.add(new ClaimBatch("b" + (i + 1), generated.get(i), "PENDING"));
             }
         } else if (pending != null && !pending.isEmpty()) {
             List<ClaimBatch> updated = new ArrayList<>();
@@ -57,6 +71,67 @@ public class WriterAgent implements HarnessAgent {
             return new ObjectMapper().writeValueAsString(batches);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to serialize batches", e);
+        }
+    }
+
+    private List<List<NoteClaim>> generateChunks(List<List<Map<String, Object>>> chunks, boolean rewrite) {
+        if (chunks.size() <= 1) {
+            List<List<NoteClaim>> single = new ArrayList<>(chunks.size());
+            for (List<Map<String, Object>> chunk : chunks) {
+                single.add(generate(chunk, rewrite));
+            }
+            return single;
+        }
+        Long userId = UserContext.current();
+        boolean ownKeyRequired = UserContext.requiresOwnKey();
+        LlmTraceCollector trace = LlmTraceCollector.current();
+        int threads = Math.min(MAX_CONCURRENCY, chunks.size());
+        ExecutorService executor = Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable, "writer-batch");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<CompletableFuture<List<NoteClaim>>> futures = new ArrayList<>(chunks.size());
+            for (List<Map<String, Object>> chunk : chunks) {
+                futures.add(CompletableFuture.supplyAsync(
+                        () -> withPropagatedContext(userId, ownKeyRequired, trace, () -> generate(chunk, rewrite)),
+                        executor));
+            }
+            List<List<NoteClaim>> results = new ArrayList<>(chunks.size());
+            for (CompletableFuture<List<NoteClaim>> future : futures) {
+                results.add(join(future));
+            }
+            return results;
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static <T> T withPropagatedContext(Long userId, boolean ownKeyRequired, LlmTraceCollector trace,
+                                               Supplier<T> action) {
+        UserContext.set(userId, ownKeyRequired);
+        LlmTraceCollector.set(trace);
+        try {
+            return action.get();
+        } finally {
+            UserContext.clear();
+            LlmTraceCollector.clear();
+        }
+    }
+
+    private static <T> T join(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(cause);
         }
     }
 
