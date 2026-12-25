@@ -39,7 +39,7 @@ server:
 
 sujistudy:
   app:
-    version: ${SUJISTUDY_APP_VERSION:1.0.20}
+    version: ${SUJISTUDY_APP_VERSION:1.0.21}
     release-repo: ${SUJISTUDY_UPDATE_REPO:meowmeowloong/sujistudyAi}
     update-check-enabled: ${SUJISTUDY_UPDATE_CHECK_ENABLED:true}
   llm:

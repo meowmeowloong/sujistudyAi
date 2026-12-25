@@ -16,18 +16,35 @@ const toolStatus: Record<AssistantToolEvent['status'], string> = {
   running: '进行中', completed: '已完成', failed: '失败',
 };
 
+const toolLabels: Record<string, string> = {
+  search_material_evidence: '检索材料证据',
+  get_weak_points: '查询薄弱考点',
+  generate_mock_paper: '生成模拟卷',
+  grade_mock_attempt: '批改作答',
+  reorganize_note_outline: '整理笔记目录',
+  supplement_uncertain_points: '补充待确定考点',
+};
+
 function ToolCards({ tools, onNavigate }: { tools: AssistantToolEvent[]; onNavigate: (href: string) => void }) {
   if (!tools.length) return null;
   return <ul className="assistant-tools" aria-label="工具调用">
     {tools.map((tool) => {
       const result = toolResultLink(tool);
-      const name = tool.name === 'generate_mock_paper' ? '生成模拟卷'
-        : tool.name === 'grade_mock_attempt' ? '批改作答' : '助手工具';
+      const name = toolLabels[tool.name] ?? '助手工具';
+      const hasDetail = Boolean(tool.summary && tool.summary.trim());
       return <li className="assistant-tool glass" key={tool.callId} data-status={tool.status}>
-        <div className="assistant-tool-heading">
-          <strong>{name}</strong><span role="status">{toolStatus[tool.status]}</span>
-        </div>
-        {tool.summary && <p>{tool.summary}</p>}
+        {hasDetail ? (
+          <details className="assistant-tool-details" open={tool.status === 'failed'}>
+            <summary className="assistant-tool-heading assistant-tool-summary">
+              <strong>{name}</strong><span role="status">{toolStatus[tool.status]}</span>
+            </summary>
+            <p className="assistant-tool-detail">{tool.summary}</p>
+          </details>
+        ) : (
+          <div className="assistant-tool-heading">
+            <strong>{name}</strong><span role="status">{toolStatus[tool.status]}</span>
+          </div>
+        )}
         {result && <a href={result.href} className="assistant-result-link"
           onClick={(event) => followLink(event, onNavigate)}>
           {result.label}<ArrowUpRight size={14} aria-hidden="true" />

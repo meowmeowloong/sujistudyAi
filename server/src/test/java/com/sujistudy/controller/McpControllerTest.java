@@ -96,6 +96,11 @@ class McpControllerTest {
         JsonNode fallback = rpc("{\"jsonrpc\":\"2.0\",\"id\":\"init-2\",\"method\":\"initialize\"}");
         assertThat(fallback.path("id").textValue()).isEqualTo("init-2");
         assertThat(fallback.path("result").path("protocolVersion").textValue()).isEqualTo("2024-11-05");
+        mvc.perform(post(MCP_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", AUTH)
+                        .content("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+                .andExpect(status().isAccepted());
+        assertThat(rpc("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}").path("result").isObject()).isTrue();
         verifyNoInteractions(orchestrator, retriever, knowledge, papers, attempts, guard, quota, models, lock);
     }
 

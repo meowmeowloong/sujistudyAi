@@ -6,6 +6,16 @@ import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.HarnessRun;
 import com.sujistudy.entity.Pack;
 import com.sujistudy.entity.PackPoint;
+import com.sujistudy.entity.PointSupplement;
+import com.sujistudy.harness.PlannerAgent;
+import com.sujistudy.harness.PlannerAgent.ReorganizedItem;
+import com.sujistudy.mapper.PackMapper;
+import com.sujistudy.mapper.PackPointMapper;
+import com.sujistudy.mapper.PointSupplementMapper;
+import com.sujistudy.service.PackService;
+import com.sujistudy.supplement.SupplementMode;
+import com.sujistudy.supplement.SupplementService;
+import com.sujistudy.supplement.SupplementView;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.sujistudy.knowledge.KnowledgeStateService;
 import com.sujistudy.knowledge.KnowledgeView;
@@ -55,6 +65,8 @@ class AssistantToolsTest {
     private static final String GRADE = "grade_mock_attempt";
     private static final String SEARCH = "search_material_evidence";
     private static final String WEAK = "get_weak_points";
+    private static final String REORGANIZE = "reorganize_note_outline";
+    private static final String SUPPLEMENT = "supplement_uncertain_points";
     private static final String RUN_ID = "run-1";
     private static final long USER_ID = 7L;
     private static final String VALID_SUBMISSION = """
@@ -87,16 +99,102 @@ class AssistantToolsTest {
     @Test
     void registersGuardedWritesAndReadOnlyEvidenceTools() {
         assertThat(tools.specifications()).extracting(ToolSpecification::name)
-                .containsExactly(GENERATE, GRADE, SEARCH, WEAK);
+                .containsExactly(GENERATE, GRADE, SEARCH, WEAK, REORGANIZE, SUPPLEMENT);
         assertThat(tools.specifications().get(1).parameters().required()).containsExactly("paperId", "answers");
         assertThat(tools.permission(GENERATE)).isEqualTo(AssistantTools.ToolPermission.GUARDED_WRITE);
         assertThat(tools.permission(GRADE)).isEqualTo(AssistantTools.ToolPermission.GUARDED_WRITE);
         assertThat(tools.permission(SEARCH)).isEqualTo(AssistantTools.ToolPermission.READ_ONLY);
         assertThat(tools.permission(WEAK)).isEqualTo(AssistantTools.ToolPermission.READ_ONLY);
+        assertThat(tools.permission(REORGANIZE)).isEqualTo(AssistantTools.ToolPermission.GUARDED_WRITE);
+        assertThat(tools.permission(SUPPLEMENT)).isEqualTo(AssistantTools.ToolPermission.GUARDED_WRITE);
         assertThat(tools.readOnlyTools()).extracting(tool -> tool.specification().name())
                 .containsExactly(SEARCH, WEAK);
         assertThat(tools.isReadOnly(GENERATE)).isFalse();
+        assertThat(tools.isReadOnly(REORGANIZE)).isFalse();
+        assertThat(tools.isReadOnly(SUPPLEMENT)).isFalse();
         assertThat(tools.isReadOnly(SEARCH)).isTrue();
+    }
+
+    @Test
+    void reorganizesOwnedNoteOutlineUsingExistingServices() {
+        PackService packService = mock(PackService.class);
+        PlannerAgent plannerAgent = mock(PlannerAgent.class);
+        SupplementService supplementService = mock(SupplementService.class);
+        PointSupplementMapper supplementMapper = mock(PointSupplementMapper.class);
+        tools.setNoteEditDependencies(packService, plannerAgent, supplementService, supplementMapper);
+
+        HarnessRun run = new HarnessRun();
+        run.setRunId(RUN_ID);
+        run.setStatus("DONE");
+        when(orchestrator.requireOwnedRun(RUN_ID, USER_ID)).thenReturn(run);
+        var items = List.of(new ReorganizedItem(1L, "第一章", "TCP", "细节"));
+        when(packService.listReorganizeItems(RUN_ID)).thenReturn(items);
+        when(quota.admit(USER_ID)).thenReturn(new QuotaService.Admission(10, false));
+        when(models.withCurrent(eq(false), any())).thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
+        when(plannerAgent.reorganizeIndexedPoints(items)).thenReturn(items);
+
+        var event = tools.execute("call-reorg", REORGANIZE, "{}", RUN_ID);
+        assertThat(event.status()).isEqualTo("completed");
+        assertThat(event.runId()).isEqualTo(RUN_ID);
+        assertThat(event.summary()).contains("1 个考点");
+        verify(packService).applyReorganizedPoints(RUN_ID, items);
+    }
+
+    @Test
+    void supplementsPendingConfirmPointsSkippingExistingAndReportingRemaining() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Pack.class);
+        TableInfoHelper.initTableInfo(assistant, PackPoint.class);
+        TableInfoHelper.initTableInfo(assistant, PointSupplement.class);
+        PackMapper packMapper = mock(PackMapper.class);
+        PackPointMapper packPointMapper = mock(PackPointMapper.class);
+        PackService packService = mock(PackService.class);
+        PlannerAgent plannerAgent = mock(PlannerAgent.class);
+        SupplementService supplementService = mock(SupplementService.class);
+        PointSupplementMapper supplementMapper = mock(PointSupplementMapper.class);
+        tools.setPackMappers(packMapper, packPointMapper);
+        tools.setNoteEditDependencies(packService, plannerAgent, supplementService, supplementMapper);
+
+        HarnessRun run = new HarnessRun();
+        run.setRunId(RUN_ID);
+        run.setStatus("DONE");
+        when(orchestrator.requireOwnedRun(RUN_ID, USER_ID)).thenReturn(run);
+
+        Pack pack = new Pack();
+        pack.setId(9L);
+        pack.setRunId(RUN_ID);
+        when(packMapper.selectOne(any())).thenReturn(pack);
+
+        PackPoint p1 = new PackPoint();
+        p1.setId(101L);
+        p1.setPointName("已补考点");
+        p1.setStatus("PENDING_CONFIRM");
+        PackPoint p2 = new PackPoint();
+        p2.setId(102L);
+        p2.setPointName("停止等待协议");
+        p2.setStatus("PENDING_CONFIRM");
+        PackPoint p3 = new PackPoint();
+        p3.setId(103L);
+        p3.setPointName("选择拒绝重传");
+        p3.setStatus("PENDING_CONFIRM");
+        when(packPointMapper.selectList(any())).thenReturn(List.of(p1, p2, p3));
+
+        PointSupplement existing = new PointSupplement();
+        existing.setPointId(101L);
+        when(supplementMapper.selectList(any())).thenReturn(List.of(existing));
+        when(supplementService.create(RUN_ID, 102L, USER_ID, SupplementMode.MODEL_KNOWLEDGE))
+                .thenReturn(mock(SupplementView.class));
+
+        var event = tools.execute("call-sup", SUPPLEMENT, "{\"limit\":1}", RUN_ID);
+        assertThat(event.status()).isEqualTo("completed");
+        assertThat(event.runId()).isEqualTo(RUN_ID);
+        assertThat(event.summary())
+                .contains("1 个待确定考点新增 AI 补充卡片")
+                .contains("跳过 1 个已有补充卡片")
+                .contains("尚余 1 个")
+                .contains("停止等待协议");
+        verify(supplementService).create(RUN_ID, 102L, USER_ID, SupplementMode.MODEL_KNOWLEDGE);
+        verifyNoMoreInteractions(supplementService);
     }
 
     @Test

@@ -56,4 +56,33 @@ class AssistantStreamParserTest {
         assertThat(parser.accept("  正文 <<<CIT")).isEqualTo("  正文 ");
         assertThat(parser.finish()).isEqualTo(new AssistantStreamParser.ParsedResult("正文 <<<CIT", "", false));
     }
+
+    @Test
+    void stripsDeepSeekDsmlToolMarkupAcrossSplitChunks() {
+        var parser = new AssistantStreamParser();
+
+        assertThat(parser.accept("好的，<｜")).isEqualTo("好的，");
+        assertThat(parser.accept("｜DSML｜｜ calls>\n")).isEmpty();
+        assertThat(parser.accept("<｜｜DSML｜｜ invoke name=\"search_material_evidence\">\n")).isEmpty();
+        assertThat(parser.accept("<｜｜DSML｜｜ parameter name=\"limit\" string=\"false\">30</｜｜DSML｜｜ parameter>\n")).isEmpty();
+        assertThat(parser.accept("</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>\n\n")).isEmpty();
+        assertThat(parser.accept("整理结果如下。")).isEqualTo("整理结果如下。");
+        assertThat(parser.finish()).isEqualTo(new AssistantStreamParser.ParsedResult("好的，整理结果如下。", "", false));
+    }
+
+    @Test
+    void stripsHistoricalDsmlBlocksAndUnclosedTail() {
+        String raw = """
+                <｜｜DSML｜｜ calls>
+                <｜｜DSML｜｜ invoke name="search_material_evidence">
+                <｜｜DSML｜｜ parameter name="query" string="true">目录</｜｜DSML｜｜ parameter>
+                </｜｜DSML｜｜ invoke>
+                </｜｜DSML｜｜ calls>
+
+                已完成检索。""";
+        assertThat(AssistantStreamParser.stripToolMarkup(raw)).isEqualTo("已完成检索。");
+        assertThat(AssistantStreamParser.stripToolMarkup("结果 <|DSML|calls><|DSML|invoke name=\"x\">"))
+                .isEqualTo("结果");
+        assertThat(AssistantStreamParser.stripToolMarkup("若 a < b 且 c < 3")).isEqualTo("若 a < b 且 c < 3");
+    }
 }

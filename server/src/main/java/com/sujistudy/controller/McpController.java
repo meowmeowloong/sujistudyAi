@@ -71,12 +71,16 @@ public class McpController {
         }
         String method = request.path("method").textValue();
         JsonNode params = request.path("params");
+        if (method.startsWith("notifications/")) {
+            return ResponseEntity.accepted().build();
+        }
         try {
             if (!params.isMissingNode() && !params.isNull() && !params.isObject()) {
                 throw new RpcException(-32602, "params 必须为对象");
             }
             return switch (method) {
                 case "initialize" -> json(success(id, initialize(params)));
+                case "ping" -> json(success(id, json.createObjectNode()));
                 case "tools/list" -> json(success(id, listTools()));
                 case "tools/call" -> json(success(id, callTool(params)));
                 default -> json(failure(id, -32601, "未知方法"));

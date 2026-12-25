@@ -151,7 +151,8 @@ public class AssistantService {
     private static final String TOOL_INSTRUCTION = """
             回答知识点、概念、章节考点、题型考法或课程相关问题时，应优先调用 search_material_evidence 检索用户的复习笔记与关联材料；普通寒暄或纯元对话无需调用工具。
             通用会话检索时 runId 可省略（默认查最新一份笔记），或填 "ALL" 跨最近多份笔记检索；用户明确指定某份笔记时传入对应 runId。
-            生成模拟卷、提交模拟卷批改和查询薄弱点仅在用户明确要求时调用对应工具；缺少必要参数或目标不明确时先询问用户。
+            生成模拟卷、提交模拟卷批改、查询薄弱点、重新整理笔记目录（reorganize_note_outline）和批量补充待确定考点（supplement_uncertain_points）仅在用户明确要求时调用对应工具；缺少必要参数或目标不明确时先询问用户。
+            调用 supplement_uncertain_points 会保留原「待确定」标签并在考点下新增 AI 补充卡片；若仍有剩余待确定考点未补充，向用户说明剩余数量并提示可继续补充。
             批改只提交用户实际提供的作答，按原样整理题号与答案，跳过未作答题，禁止代写、猜测或补造答案。
             用户指代之前的模拟卷时，可根据历史中已完成的工具结果确认 runId 和 paperId，禁止编造编号。
             调用工具的轮次只提交工具请求。根据实际执行结果回答，工具失败时说明原因，排队中的任务仅说明已提交。
@@ -469,7 +470,8 @@ public class AssistantService {
             AssistantSession session = requireOwnedSession(sessions.selectById(id), runId, userId, runId != null);
             List<AssistantMessageItem> history = messages.selectList(Wrappers.<AssistantMessage>lambdaQuery()
                             .eq(AssistantMessage::getSessionId, id).orderByAsc(AssistantMessage::getId)).stream()
-                    .map(row -> new AssistantMessageItem(row.getId(), row.getRole(), row.getContent(),
+                    .map(row -> new AssistantMessageItem(row.getId(), row.getRole(),
+                            cleanStoredContent(row.getRole(), row.getContent()),
                             readCitations(row.getCitationsJson()), formatTime(row.getCreatedAt()),
                             readTools(row.getToolsJson())))
                     .toList();
@@ -534,17 +536,22 @@ public class AssistantService {
                 var copy = new AssistantMessage();
                 copy.setSessionId(child.getId());
                 copy.setRole(row.getRole());
-                copy.setContent(row.getContent());
+                String content = cleanStoredContent(row.getRole(), row.getContent());
+                copy.setContent(content);
                 copy.setCitationsJson(row.getCitationsJson());
                 copy.setToolsJson(row.getToolsJson());
                 copy.setCreatedAt(row.getCreatedAt());
                 messages.insert(copy);
-                copied.add(new AssistantMessageItem(copy.getId(), copy.getRole(), copy.getContent(),
+                copied.add(new AssistantMessageItem(copy.getId(), copy.getRole(), content,
                         readCitations(copy.getCitationsJson()), formatTime(copy.getCreatedAt()),
                         readTools(copy.getToolsJson())));
             }
             return sessionDetail(child, copied);
         });
+    }
+
+    private static String cleanStoredContent(String role, String content) {
+        return "assistant".equalsIgnoreCase(role) ? AssistantStreamParser.stripToolMarkup(content) : content;
     }
 
     private AssistantSessionDetail sessionDetail(AssistantSession session, List<AssistantMessageItem> history) {
@@ -1278,6 +1285,7 @@ public class AssistantService {
         private Long toolReplyId;
         private int toolRounds;
         private int requestedCalls;
+        private boolean emptyRetried;
 
         private ChatStream(PreparedChat prepared, StreamObserver observer, StreamingChatModel model, String prompt,
                            ChatIdentity identity, List<ToolSpecification> specifications) {
@@ -1340,12 +1348,36 @@ public class AssistantService {
                     round.accept(output.text());
                 }
                 var parsed = round.parser.finish();
-                if (parsed.answer().isEmpty() || (prepared.runId() != null && !parsed.hasMarker())) {
+                boolean hasToolHistory = !toolEvents.isEmpty();
+                if (parsed.answer().isEmpty()) {
+                    if (round.nativeRequest && hasToolHistory && !emptyRetried) {
+                        emptyRetried = true;
+                        startWithoutTools(null);
+                        return;
+                    }
                     throw new AssistantException(INVALID_REPLY);
                 }
-                List<Citation> citations = prepared.runId() == null ? List.of()
-                        : validateCitations(strictJsonReader.readTree(parsed.citationsJson()),
+                List<Citation> citations;
+                if (prepared.runId() == null) {
+                    citations = List.of();
+                } else if (!parsed.hasMarker()) {
+                    if (!hasToolHistory) {
+                        throw new AssistantException(INVALID_REPLY);
+                    }
+                    LOGGER.debug("助手工具轮次回复缺少引用标记，保留正文并清空引用");
+                    citations = List.of();
+                } else {
+                    try {
+                        citations = validateCitations(strictJsonReader.readTree(parsed.citationsJson()),
                                 prepared.pointsById(), prepared.evidenceByPoint());
+                    } catch (JsonProcessingException | AssistantException exception) {
+                        if (!hasToolHistory) {
+                            throw exception;
+                        }
+                        LOGGER.debug("助手工具轮次引用解析失败，保留正文并清空引用");
+                        citations = List.of();
+                    }
+                }
                 String answer = answerPrefix + parsed.answer();
                 AssistantView reply = finishReply(answer, citations);
                 if (!isCancelled()) {
@@ -1465,9 +1497,11 @@ public class AssistantService {
         }
 
         private void startWithoutTools(String notice) {
-            String message = notice + "\n\n";
-            answerPrefix.append(message);
-            emitDelta(message);
+            if (notice != null && !notice.isBlank()) {
+                String message = notice + "\n\n";
+                answerPrefix.append(message);
+                emitDelta(message);
+            }
             if (isCancelled()) {
                 return;
             }

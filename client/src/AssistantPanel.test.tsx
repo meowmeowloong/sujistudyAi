@@ -172,6 +172,96 @@ describe('AI 助手', () => {
     expect(onNavigate).toHaveBeenCalledWith('/?runId=run-1&paperId=42');
   });
 
+  it('展示目录整理与补充待确定考点工具卡片并跳转复习笔记', () => {
+    const tools: AssistantToolEvent[] = [
+      {
+        callId: 'call-reorg',
+        name: 'reorganize_note_outline',
+        status: 'completed',
+        summary: '已重新整理复习笔记目录，共归并排序 12 个考点。',
+        runId: 'run-1',
+      },
+      {
+        callId: 'call-sup',
+        name: 'supplement_uncertain_points',
+        status: 'completed',
+        summary: '已为 3 个待确定考点新增 AI 补充卡片（保留原「待确定」标签）。',
+        runId: 'run-1',
+      },
+    ];
+    const assistant = makeState({
+      active: {
+        sessionId: 'note-1',
+        runId: 'run-1',
+        runTitle: '计网',
+        exchanges: [{
+          question: '整理目录并补充待确定考点',
+          reply: { sessionId: 'note-1', answer: '已完成整理与补充。', citations: [], tools },
+        }],
+        failed: false,
+      },
+    });
+    const onNavigate = vi.fn();
+    render(
+      <AssistantPanel
+        assistant={assistant}
+        headingId="assistant-heading"
+        contextTitle="计网"
+        headerActions={<button type="button">关闭</button>}
+        onSelect={assistant.select}
+        onNavigate={onNavigate}
+      />,
+    );
+
+    expect(screen.getByText('整理笔记目录')).toBeVisible();
+    expect(screen.getByText('补充待确定考点')).toBeVisible();
+    const links = screen.getAllByRole('link', { name: /查看复习笔记/ });
+    expect(links).toHaveLength(2);
+    fireEvent.click(links[0]);
+    expect(onNavigate).toHaveBeenCalledWith('/?runId=run-1');
+  });
+
+  it('已完成工具调用默认折叠详情，点击摘要后再展开', () => {
+    const tools: AssistantToolEvent[] = [
+      {
+        callId: 'call-search',
+        name: 'search_material_evidence',
+        status: 'completed',
+        summary: '匹配到 15 个复习笔记考点：停止等待协议性能评估',
+        runId: 'run-1',
+      },
+    ];
+    const assistant = makeState({
+      active: {
+        sessionId: 'note-1',
+        runId: 'run-1',
+        runTitle: '计网',
+        exchanges: [{
+          question: '继续下一个',
+          reply: { sessionId: 'note-1', answer: '好的，我们继续讲解滑动窗口。', citations: [], tools },
+        }],
+        failed: false,
+      },
+    });
+    render(
+      <AssistantPanel
+        assistant={assistant}
+        headingId="assistant-heading"
+        contextTitle="计网"
+        headerActions={<button type="button">关闭</button>}
+        onSelect={assistant.select}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('检索材料证据')).toBeVisible();
+    const details = document.querySelector('details.assistant-tool-details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('检索材料证据'));
+    expect(details).toHaveAttribute('open');
+  });
+
   it('支持切换历史会话、新建对话与二次确认删除会话', () => {
     const assistant = makeState();
     render(

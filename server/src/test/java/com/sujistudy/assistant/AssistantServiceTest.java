@@ -546,6 +546,25 @@ class AssistantServiceTest {
     }
 
     @Test
+    void keepsValidPostToolAnswerWhenCitationsMarkerIsMissing() {
+        var rows = storedToolTurn();
+        enableGenerateTool();
+
+        streamingService.chatStream(RUN_ID, USER_ID, null, "我学会了，继续下一个", observer);
+        nativeHandler(1).onCompleteResponse(toolCall("provider-call-1"));
+
+        var answer = nativeHandler(2);
+        partial(answer, "好的，接下来讲解滑动窗口协议。");
+        answer.onCompleteResponse(null);
+
+        var reply = ArgumentCaptor.forClass(AssistantView.class);
+        verify(observer).onDone(reply.capture());
+        assertThat(reply.getValue().answer()).isEqualTo("好的，接下来讲解滑动窗口协议。");
+        assertThat(reply.getValue().citations()).isEmpty();
+        assertThat(rows.get(1).getContent()).isEqualTo("好的，接下来讲解滑动窗口协议。");
+    }
+
+    @Test
     void persistsTheToolResultWhenTheStreamIsCancelledFromInsideTheTool() throws Exception {
         var rows = storedToolTurn();
         enableGenerateTool();

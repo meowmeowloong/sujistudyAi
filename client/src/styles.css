@@ -2706,6 +2706,29 @@ button.upload-quick-pill[aria-pressed="true"] {
   font-size: .83rem;
 }
 .assistant-tool-heading { display: flex; flex-wrap: wrap; gap: .3rem .7rem; align-items: baseline; }
+.assistant-tool-details { width: 100%; }
+.assistant-tool-summary {
+  display: inline-flex;
+  align-items: baseline;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.assistant-tool-summary::-webkit-details-marker { display: none; }
+.assistant-tool-summary::before {
+  content: '▸';
+  color: var(--muted);
+  font-size: .78rem;
+  transition: transform .15s ease;
+}
+.assistant-tool-details[open] > .assistant-tool-summary::before { transform: rotate(90deg); }
+.assistant-tool-detail {
+  margin: .45rem 0 0;
+  color: var(--muted);
+  font-size: .8rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
 .assistant-tool-heading span { color: var(--muted); }
 .assistant-tool[data-status="completed"] .assistant-tool-heading span { color: var(--accent-strong); }
 .assistant-tool[data-status="failed"] .assistant-tool-heading span { color: var(--danger); }

@@ -11,11 +11,14 @@ import com.sujistudy.auth.UserContext;
 import com.sujistudy.entity.HarnessRun;
 import com.sujistudy.entity.Pack;
 import com.sujistudy.entity.PackPoint;
+import com.sujistudy.entity.PointSupplement;
+import com.sujistudy.harness.PlannerAgent;
 import com.sujistudy.knowledge.KnowledgeStateService;
 import com.sujistudy.knowledge.KnowledgeView;
 import com.sujistudy.llm.ChatModelFactory;
 import com.sujistudy.mapper.PackMapper;
 import com.sujistudy.mapper.PackPointMapper;
+import com.sujistudy.mapper.PointSupplementMapper;
 import com.sujistudy.rag.Chunk;
 import com.sujistudy.rag.ChunkRetriever;
 import com.sujistudy.redis.RedisLock;
@@ -25,10 +28,13 @@ import com.sujistudy.service.MockAttemptService;
 import com.sujistudy.service.MockAttemptService.SubmittedAnswer;
 import com.sujistudy.service.OperationGuardService;
 import com.sujistudy.service.OperationGuardService.LimitExceededException;
+import com.sujistudy.service.PackService;
 import com.sujistudy.service.PaperService;
 import com.sujistudy.service.PaperService.PaperScopeException;
 import com.sujistudy.service.QuotaExhaustedException;
 import com.sujistudy.service.QuotaService;
+import com.sujistudy.supplement.SupplementMode;
+import com.sujistudy.supplement.SupplementService;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.json.JsonArraySchema;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
@@ -60,6 +66,8 @@ public class AssistantTools {
     private static final int MAX_SEARCH_LIMIT = 20;
     private static final int DEFAULT_WEAK_LIMIT = 5;
     private static final int MAX_WEAK_LIMIT = 10;
+    private static final int DEFAULT_SUPPLEMENT_LIMIT = 5;
+    private static final int MAX_SUPPLEMENT_LIMIT = 10;
     private static final int EVIDENCE_SNIPPET_LIMIT = 240;
     private static final int SUMMARY_LIMIT = 6_000;
     private static final int MAX_CROSS_NOTE_SEARCH = 5;
@@ -125,11 +133,33 @@ public class AssistantTools {
                     .additionalProperties(false)
                     .build())
             .build();
+    private static final ToolSpecification REORGANIZE_OUTLINE = ToolSpecification.builder()
+            .name("reorganize_note_outline")
+            .description("用户明确要求重新整理复习笔记目录或章节顺序时调用，重新归并排序指定笔记的章节与考点。")
+            .parameters(JsonObjectSchema.builder()
+                    .addStringProperty("runId", RUN_ID_DESCRIPTION)
+                    .additionalProperties(false)
+                    .build())
+            .build();
+    private static final ToolSpecification SUPPLEMENT_UNCERTAIN = ToolSpecification.builder()
+            .name("supplement_uncertain_points")
+            .description("用户明确要求补充待确定考点时调用，保留原「待确定」标签，为每个待确定考点新增 AI 补充卡片。")
+            .parameters(JsonObjectSchema.builder()
+                    .addStringProperty("runId", RUN_ID_DESCRIPTION)
+                    .addIntegerProperty("limit", "单次最多补充的待确定考点数 1 至 " + MAX_SUPPLEMENT_LIMIT
+                            + "，默认 " + DEFAULT_SUPPLEMENT_LIMIT + "。")
+                    .addStringProperty("mode", "补充方式：MODEL_KNOWLEDGE（默认）或 WEB_SEARCH。")
+                    .addBooleanProperty("includeExisting", "是否重复补充已有 AI 补充卡片的考点，默认 false。")
+                    .additionalProperties(false)
+                    .build())
+            .build();
     private static final List<RegisteredTool> REGISTERED = List.of(
             new RegisteredTool(GENERATE, ToolPermission.GUARDED_WRITE),
             new RegisteredTool(GRADE, ToolPermission.GUARDED_WRITE),
             new RegisteredTool(SEARCH_EVIDENCE, ToolPermission.READ_ONLY),
-            new RegisteredTool(WEAK_POINTS, ToolPermission.READ_ONLY));
+            new RegisteredTool(WEAK_POINTS, ToolPermission.READ_ONLY),
+            new RegisteredTool(REORGANIZE_OUTLINE, ToolPermission.GUARDED_WRITE),
+            new RegisteredTool(SUPPLEMENT_UNCERTAIN, ToolPermission.GUARDED_WRITE));
     private static final List<ToolSpecification> SPECIFICATIONS = REGISTERED.stream()
             .map(RegisteredTool::specification)
             .toList();
@@ -145,6 +175,10 @@ public class AssistantTools {
     private final KnowledgeStateService knowledge;
     private PackMapper packMapper;
     private PackPointMapper packPointMapper;
+    private PackService packService;
+    private PlannerAgent plannerAgent;
+    private SupplementService supplementService;
+    private PointSupplementMapper pointSupplementMapper;
 
     public AssistantTools(HarnessOrchestrator orchestrator, PaperService papers, MockAttemptService attempts,
                           OperationGuardService guard, QuotaService quota, ChatModelFactory models, RedisLock paperLock) {
@@ -170,6 +204,16 @@ public class AssistantTools {
     public void setPackMappers(PackMapper packMapper, PackPointMapper packPointMapper) {
         this.packMapper = packMapper;
         this.packPointMapper = packPointMapper;
+    }
+
+    @Autowired(required = false)
+    public void setNoteEditDependencies(PackService packService, PlannerAgent plannerAgent,
+                                        SupplementService supplementService,
+                                        PointSupplementMapper pointSupplementMapper) {
+        this.packService = packService;
+        this.plannerAgent = plannerAgent;
+        this.supplementService = supplementService;
+        this.pointSupplementMapper = pointSupplementMapper;
     }
 
     public List<ToolSpecification> specifications() {
@@ -214,6 +258,9 @@ public class AssistantTools {
                 case "grade_mock_attempt" -> grade(callId, arguments, resolveRunId(arguments, boundRunId), userId);
                 case "search_material_evidence" -> searchEvidence(callId, arguments, boundRunId, userId);
                 case "get_weak_points" -> weakPoints(callId, arguments, boundRunId, userId);
+                case "reorganize_note_outline" -> reorganizeOutline(callId, resolveRunId(arguments, boundRunId), userId);
+                case "supplement_uncertain_points" -> supplementUncertain(callId, arguments,
+                        resolveRunId(arguments, boundRunId), userId);
                 default -> failed(callId, name, "此工具不可用。");
             };
         } catch (RejectedToolCall | PaperScopeException exception) {
@@ -230,6 +277,8 @@ public class AssistantTools {
                 case "generate_mock_paper" -> "模拟卷生成失败，请稍后重试。";
                 case "grade_mock_attempt" -> "批改失败，请核对留白卷编号与题号后重试。";
                 case "search_material_evidence" -> "材料证据检索失败，请稍后重试。";
+                case "reorganize_note_outline" -> "重新整理笔记目录失败，请稍后重试。";
+                case "supplement_uncertain_points" -> "批量补充待确定考点失败，请稍后重试。";
                 default -> "薄弱考点查询失败，请稍后重试。";
             };
             return failed(callId, name, summary);
@@ -606,6 +655,154 @@ public class AssistantTools {
         }
         return new ToolEvent(callId, GRADE.name(), "completed", summary, storedRunId,
                 paperId.longValue(), null, diagnosis.attemptId());
+    }
+
+    private ToolEvent reorganizeOutline(String callId, String runId, Long userId) {
+        HarnessRun run = orchestrator.requireOwnedRun(runId, userId);
+        if (!"DONE".equals(run.getStatus())) {
+            throw new RejectedToolCall("该复习笔记尚未生成完成，暂时无法整理目录。");
+        }
+        if (packService == null || plannerAgent == null) {
+            throw new IllegalStateException("目录整理服务不可用");
+        }
+        var items = packService.listReorganizeItems(run.getRunId());
+        if (items.isEmpty()) {
+            return new ToolEvent(callId, REORGANIZE_OUTLINE.name(), "completed",
+                    "当前复习笔记没有可整理的考点。", run.getRunId(), null, null, null);
+        }
+        QuotaService.Admission admission = quota.admit(userId);
+        var reorganized = models.withCurrent(admission.ownKeyRequired(),
+                () -> plannerAgent.reorganizeIndexedPoints(items));
+        packService.applyReorganizedPoints(run.getRunId(), reorganized);
+        return new ToolEvent(callId, REORGANIZE_OUTLINE.name(), "completed",
+                "已重新整理复习笔记目录，共归并排序 " + items.size() + " 个考点（保留原考点证据与状态）。",
+                run.getRunId(), null, null, null);
+    }
+
+    private ToolEvent supplementUncertain(String callId, JsonNode arguments, String runId, Long userId) {
+        HarnessRun run = orchestrator.requireOwnedRun(runId, userId);
+        if (!"DONE".equals(run.getStatus())) {
+            throw new RejectedToolCall("该复习笔记尚未生成完成，暂时无法补充考点。");
+        }
+        if (packMapper == null || packPointMapper == null || supplementService == null) {
+            throw new IllegalStateException("AI 补充服务不可用");
+        }
+        int limit = boundedLimit(arguments.get("limit"), DEFAULT_SUPPLEMENT_LIMIT, MAX_SUPPLEMENT_LIMIT,
+                "请提供 1 至 " + MAX_SUPPLEMENT_LIMIT + " 之间的补充数量。");
+        SupplementMode mode = parseSupplementMode(arguments.get("mode"));
+        boolean includeExisting = parseOptionalBoolean(arguments.get("includeExisting"), "includeExisting 必须为布尔值。");
+
+        Pack pack = packMapper.selectOne(Wrappers.<Pack>lambdaQuery()
+                .select(Pack::getId)
+                .eq(Pack::getRunId, run.getRunId())
+                .last("LIMIT 1"));
+        if (pack == null || pack.getId() == null) {
+            throw new MaterialNotFoundException("复习笔记不存在");
+        }
+        List<PackPoint> uncertain = packPointMapper.selectList(Wrappers.<PackPoint>lambdaQuery()
+                .eq(PackPoint::getPackId, pack.getId())
+                .eq(PackPoint::getStatus, "PENDING_CONFIRM")
+                .orderByAsc(PackPoint::getOrderIndex, PackPoint::getId));
+        if (uncertain == null || uncertain.isEmpty()) {
+            return new ToolEvent(callId, SUPPLEMENT_UNCERTAIN.name(), "completed",
+                    "当前复习笔记没有待确定考点需要补充。", run.getRunId(), null, null, null);
+        }
+
+        Set<Long> existingPointIds = new HashSet<>();
+        if (!includeExisting && pointSupplementMapper != null) {
+            List<PointSupplement> existing = pointSupplementMapper.selectList(Wrappers.<PointSupplement>lambdaQuery()
+                    .select(PointSupplement::getPointId)
+                    .eq(PointSupplement::getRunId, run.getRunId()));
+            if (existing != null) {
+                for (PointSupplement row : existing) {
+                    if (row != null && row.getPointId() != null) {
+                        existingPointIds.add(row.getPointId());
+                    }
+                }
+            }
+        }
+
+        int skippedExisting = 0;
+        List<PackPoint> candidates = new ArrayList<>();
+        for (PackPoint point : uncertain) {
+            if (!includeExisting && existingPointIds.contains(point.getId())) {
+                skippedExisting++;
+                continue;
+            }
+            candidates.add(point);
+        }
+        if (candidates.isEmpty()) {
+            return new ToolEvent(callId, SUPPLEMENT_UNCERTAIN.name(), "completed",
+                    "全部 " + uncertain.size() + " 个待确定考点均已有 AI 补充卡片（保留原「待确定」标签）。",
+                    run.getRunId(), null, null, null);
+        }
+
+        int batchSize = Math.min(limit, candidates.size());
+        int succeeded = 0;
+        int failedCount = 0;
+        List<String> doneNames = new ArrayList<>();
+        boolean quotaHit = false;
+        for (int i = 0; i < batchSize; i++) {
+            PackPoint point = candidates.get(i);
+            try {
+                supplementService.create(run.getRunId(), point.getId(), userId, mode);
+                succeeded++;
+                if (point.getPointName() != null && !point.getPointName().isBlank()) {
+                    doneNames.add(point.getPointName().strip());
+                }
+            } catch (QuotaExhaustedException exception) {
+                quotaHit = true;
+                break;
+            } catch (RuntimeException exception) {
+                failedCount++;
+                LOGGER.debug("批量 AI 补充单个考点失败，pointId={}，异常类型 {}",
+                        point.getId(), exception.getClass().getSimpleName());
+            }
+        }
+        int remaining = Math.max(0, candidates.size() - succeeded - failedCount);
+        StringBuilder summary = new StringBuilder();
+        summary.append("已为 ").append(succeeded).append(" 个待确定考点新增 AI 补充卡片（保留原「待确定」标签）");
+        if (skippedExisting > 0) {
+            summary.append("，跳过 ").append(skippedExisting).append(" 个已有补充卡片的考点");
+        }
+        if (failedCount > 0) {
+            summary.append("，失败 ").append(failedCount).append(" 个");
+        }
+        if (quotaHit) {
+            summary.append("（因今日免费额度用尽提前停止）");
+        }
+        if (remaining > 0) {
+            summary.append("，尚余 ").append(remaining).append(" 个待确定考点未补充，可继续发送请求");
+        }
+        summary.append("。");
+        if (!doneNames.isEmpty()) {
+            summary.append("已补充：").append(String.join("、", doneNames));
+        }
+        String status = succeeded == 0 && failedCount > 0 ? "failed" : "completed";
+        return new ToolEvent(callId, SUPPLEMENT_UNCERTAIN.name(), status,
+                truncate(summary.toString(), SUMMARY_LIMIT), run.getRunId(), null, null, null);
+    }
+
+    private static SupplementMode parseSupplementMode(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return SupplementMode.MODEL_KNOWLEDGE;
+        }
+        String raw = requiredText(node, 40, "补充方式须为 MODEL_KNOWLEDGE 或 WEB_SEARCH。").strip().toUpperCase(Locale.ROOT);
+        try {
+            return SupplementMode.valueOf(raw);
+        } catch (IllegalArgumentException ignored) {
+            throw new RejectedToolCall("补充方式须为 MODEL_KNOWLEDGE 或 WEB_SEARCH。");
+        }
+    }
+
+    private static boolean parseOptionalBoolean(JsonNode node, String rejection) {
+        if (node == null || node.isNull()) {
+            return false;
+        }
+        if (!node.isBoolean()) {
+            throw new RejectedToolCall(rejection);
+        }
+        return node.booleanValue();
     }
 
     private static JsonNode parseArguments(String encodedArguments) {

@@ -1,6 +1,6 @@
 {
   "name": "sujistudy-desktop",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "description": "速吉学习 SujiStudyAI 桌面端：将课程录像、讲义、课件与真题对齐成可溯源的复习笔记",
   "author": "meowmeowloong",
   "private": true,

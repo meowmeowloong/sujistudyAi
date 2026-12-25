@@ -42,7 +42,7 @@ public class UpdateCheckService {
 
     @Autowired
     public UpdateCheckService(
-            @Value("${sujistudy.app.version:1.0.20}") String currentVersion,
+            @Value("${sujistudy.app.version:1.0.21}") String currentVersion,
             @Value("${sujistudy.app.release-repo:meowmeowloong/sujistudyAi}") String releaseRepo,
             @Value("${sujistudy.app.update-check-enabled:true}") boolean enabled,
             ObjectMapper objectMapper) {

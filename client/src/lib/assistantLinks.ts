@@ -49,6 +49,9 @@ export function toolResultLink(tool: AssistantToolEvent) {
   if (tool.attemptId) return { href: studyPath(tool.runId, tool), label: '查看批改结果' };
   if (tool.paperId) return { href: studyPath(tool.runId, tool), label: '查看模拟卷' };
   if (tool.jobId) return { href: studyPath(tool.runId, tool), label: '查看出题进度' };
+  if (tool.name === 'reorganize_note_outline' || tool.name === 'supplement_uncertain_points') {
+    return { href: studyPath(tool.runId), label: '查看复习笔记' };
+  }
   return null;
 }
 
